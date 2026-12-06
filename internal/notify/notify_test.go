@@ -3,8 +3,12 @@ package notify
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lmk123/cvox-core/internal/locale"
 )
 
 // harness runs Run with a fake environment and records what would be spoken.
@@ -155,4 +159,34 @@ func TestRunMuteRules(t *testing.T) {
 	// An unknown prompt id fails open.
 	h.run(event("Stop", map[string]any{"transcript_path": child, "prompt_id": "missing"}))
 	h.wantSpoken("perm", "stop")
+}
+
+func TestRunBuiltinMessagesByLanguage(t *testing.T) {
+	h := newHarness(t)
+	cases := []struct{ lang, perm, stop string }{
+		{"en", "Claude Code needs permission, from alpha", "Claude Code task completed, from alpha"},
+		{"zh-CN", "Claude Code 需要权限，来自 alpha", "Claude Code 任务完成，来自 alpha"},
+		{"ja_JP.UTF-8", "Claude Code 権限が必要です、alpha より", "Claude Code タスクが完了しました、alpha より"},
+		{"ko", "Claude Code 권한이 필요합니다, alpha 에서", "Claude Code 작업이 완료되었습니다, alpha 에서"},
+		{"fr", "Claude Code needs permission, from alpha", "Claude Code task completed, from alpha"},
+	}
+	for _, c := range cases {
+		h.spoken = nil
+		h.setOption("LANGUAGE", c.lang)
+		h.run(event("PermissionRequest", map[string]any{"cwd": "/work/alpha", "tool_name": "Bash"}))
+		h.run(event("Stop", map[string]any{"cwd": "/work/alpha"}))
+		h.wantSpoken(c.perm, c.stop)
+	}
+}
+
+func TestRunAutoLanguageUsesCache(t *testing.T) {
+	// A fresh cache in CLAUDE_PLUGIN_DATA answers "auto" without probing.
+	h := newHarness(t)
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, locale.CacheFile), []byte("ko\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.env["CLAUDE_PLUGIN_DATA"] = data
+	h.run(event("Stop", map[string]any{"cwd": "/work/alpha"}))
+	h.wantSpoken("Claude Code 작업이 완료되었습니다, alpha 에서")
 }

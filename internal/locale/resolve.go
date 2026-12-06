@@ -1,0 +1,78 @@
+package locale
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// CacheFile is the file under the plugin data directory that caches the
+// detected system language.
+const CacheFile = "detected-language"
+
+// cacheTTL bounds how long a detected language is reused, so a change of the
+// system language is picked up within a day without probing on every event.
+const cacheTTL = 24 * time.Hour
+
+// Resolve returns the Locales key for the language option. "auto" (any case)
+// detects the system language; the result is cached in dataDir so the probe
+// command doesn't run on every event. An empty dataDir means no cache: detect
+// every time. Any other value is normalized by ResolveLanguage.
+func Resolve(option, dataDir string) string {
+	if !strings.EqualFold(strings.TrimSpace(option), "auto") {
+		return ResolveLanguage(option)
+	}
+	return cachedDetect(dataDir, time.Now(), DetectLanguage)
+}
+
+// cachedDetect returns the language cached in dataDir when it is a supported
+// code younger than cacheTTL, else runs detect and caches its result. Cache
+// errors only cost a fresh detection.
+func cachedDetect(dataDir string, now time.Time, detect func() string) string {
+	if dataDir == "" {
+		return detect()
+	}
+	path := filepath.Join(dataDir, CacheFile)
+	if fi, err := os.Stat(path); err == nil && now.Sub(fi.ModTime()) < cacheTTL {
+		if b, err := os.ReadFile(path); err == nil {
+			if code := strings.TrimSpace(string(b)); isSupported(code) {
+				return code
+			}
+		}
+	}
+	code := detect()
+	_ = writeFileAtomic(path, []byte(code+"\n"))
+	return code
+}
+
+func isSupported(code string) bool {
+	_, ok := Locales[code]
+	return ok
+}
+
+// writeFileAtomic writes data to a temp file next to path and renames it into
+// place, so a concurrent reader never sees a half-written cache.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		os.Remove(tmp)
+	}
+	return werr
+}

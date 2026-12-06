@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/lmk123/cvox-core/internal/locale"
 	"github.com/lmk123/cvox-core/internal/options"
 )
 
@@ -27,6 +28,9 @@ type hookInput struct {
 	// shape can't break decoding of the whole payload.
 	BackgroundTasks json.RawMessage `json:"background_tasks"`
 }
+
+// envPluginData names the plugin's persistent data directory (may be unset).
+const envPluginData = "CLAUDE_PLUGIN_DATA"
 
 // Event keys: which alert a hook event drives.
 const (
@@ -61,7 +65,7 @@ type Env struct {
 }
 
 // speakFunc speaks a message. Tests replace it to capture what would be said.
-var speakFunc = func(message string) error { return nil }
+var speakFunc = speak
 
 // Run handles one hook event read from r. It never returns an error: every
 // failure leaves the event silent.
@@ -107,7 +111,8 @@ func Run(r io.Reader, env Env) {
 		return
 	}
 	if message == "" {
-		message = builtinMessage(key)
+		lang := locale.Resolve(opts.Language, env.Getenv(envPluginData))
+		message = builtinMessage(key, lang)
 	}
 	message = strings.ReplaceAll(message, "{project}", filepath.Base(cwd))
 	_ = speakFunc(message)
@@ -141,9 +146,15 @@ func muteReasonFor(key string, input hookInput) string {
 	return ""
 }
 
-func builtinMessage(key string) string {
-	if key == keyPermission {
-		return "Claude Code needs permission, from {project}"
+// builtinMessage returns the built-in text of the alert for key in lang (a
+// Locales key).
+func builtinMessage(key, lang string) string {
+	m, ok := locale.Locales[lang]
+	if !ok {
+		m = locale.Locales[locale.DefaultLanguage]
 	}
-	return "Claude Code task completed, from {project}"
+	if key == keyPermission {
+		return m.Permission
+	}
+	return m.Stop
 }
