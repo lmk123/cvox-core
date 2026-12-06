@@ -25,9 +25,9 @@ func TestResolveExplicit(t *testing.T) {
 	}
 }
 
-func counter(code string) (func() string, *int) {
+func counter(code string) (func() (string, bool), *int) {
 	n := 0
-	return func() string { n++; return code }, &n
+	return func() (string, bool) { n++; return code, true }, &n
 }
 
 func TestCachedDetectWritesAndReuses(t *testing.T) {
@@ -74,6 +74,34 @@ func TestCachedDetectIgnoresBadCache(t *testing.T) {
 	detect, n := counter("zh-cn")
 	if got := cachedDetect(dir, time.Now(), detect); got != "zh-cn" || *n != 1 {
 		t.Errorf("bad cache: got %q (detections %d), want zh-cn (1)", got, *n)
+	}
+}
+
+func TestCachedDetectSkipsFailedProbe(t *testing.T) {
+	// A fallback answer from a failed probe is used but not cached, so the
+	// next event probes again.
+	dir := t.TempDir()
+	path := filepath.Join(dir, CacheFile)
+	failed := func() (string, bool) { return "en", false }
+	if got := cachedDetect(dir, time.Now(), failed); got != "en" {
+		t.Fatalf("failed probe: got %q, want en", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("failed probe wrote the cache: %v", err)
+	}
+
+	// An expired cache stays as it was (and expired) too.
+	if err := os.WriteFile(path, []byte("ja\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	cachedDetect(dir, time.Now(), failed)
+	detect, n := counter("ko")
+	if got := cachedDetect(dir, time.Now(), detect); got != "ko" || *n != 1 {
+		t.Errorf("after failed probe: got %q (detections %d), want ko (1)", got, *n)
 	}
 }
 

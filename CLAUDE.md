@@ -95,19 +95,20 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 - 未核实：Desktop 本地子会话运行时是否出现在父会话的 `background_tasks` 里。
 - 未核实：以 fork 方式开出的子会话，transcript 是否复制父会话历史。如果会，第一条真实 prompt 是父会话的 `human`，子会话会被当成主会话照常提醒（只是多响）。
 - 已知缺口（第 3 条）：Claude Desktop 在连续很多次子会话回报都没有用户消息后不再自动唤醒会话。若这正好发生在一次被 `session_pending` 静音的 Stop 之后，整条链停下时不会有任何提醒。上限值在 transcript 里看不到，无法据此判断，不处理。
+- 已知缺口（第 2 条）：应用不会被开到别的目录（从没在 Claude Desktop 打开过）、SSH 主机或已保存环境的子会话唤醒父会话（第 3 条因此对这类启动照常提醒），但这类子会话自己的自动轮仍按第 2 条静音，子会话做完时不会有任何提醒。子会话的 transcript 里看不出自己是怎么开出来的，无法判断，不处理。
 
 ### TTS（`tts.go`）
 
-- macOS `say` / Linux `espeak` / Windows SAPI（PowerShell `System.Speech`）。
+- macOS `say` / Linux `espeak` / Windows SAPI（PowerShell `System.Speech`）。Linux 上 PATH 里没有 `espeak` 而有 `espeak-ng` 时改用 `espeak-ng`（Debian/Ubuntu 的 `/usr/bin/espeak` 在单独的兼容包里，只装 espeak-ng 没有它；两者参数相同）。
 - Windows 的消息通过环境变量 `CVOX_MSG` 传入脚本：PowerShell 的 `-Command` 不会把后续参数绑定到 `$args`，而且这样消息不经过 PowerShell 解析。
-- `say`/`espeak` 在消息前加 `--`，防止以 `-` 开头的自定义消息被当成选项。
+- `say`/`espeak`/`espeak-ng` 在消息前加 `--`，防止以 `-` 开头的自定义消息被当成选项。
 - 单次播报 30 秒超时；同步等待播报结束。
 
 ### 语言（`internal/locale`）
 
 - `ResolveLanguage` 归一化：小写、`_`→`-`、去掉 `.UTF-8`/`@xxx` 后缀，先精确匹配再按主语言匹配，所有中文变体 → `zh-cn`，不支持的回退 `en`。
 - `DetectLanguage`：macOS 读 `defaults read -g AppleLanguages` 取第一个受支持项，Windows 读 `(Get-UICulture).Name`，都失败时按 `LC_ALL` → `LC_MESSAGES` → `LANG` 取第一个已设置的值（跳过 `C`/`POSIX`；第一个已设置的值即生效 locale，不支持也不再往后找）。先看系统 UI 语言，因为 Claude Desktop 这类 GUI 应用常常没有 `LANG`，终端的 `LANG` 也可能与系统语言无关。
-- `auto` 的探测结果缓存在 `$CLAUDE_PLUGIN_DATA/detected-language`，24 小时过期（按 mtime），原子写入（临时文件 + rename）。没有 `CLAUDE_PLUGIN_DATA` 就每次探测；缓存内容不是受支持的语言代码就重新探测。
+- `auto` 的探测结果缓存在 `$CLAUDE_PLUGIN_DATA/detected-language`，24 小时过期（按 mtime），原子写入（临时文件 + rename）。没有 `CLAUDE_PLUGIN_DATA` 就每次探测；缓存内容不是受支持的语言代码就重新探测。探测命令失败（报错或 5 秒超时）时靠环境变量回退得到的结果只用于本次、不写缓存，否则一次 PowerShell 慢启动就会把回退语言（GUI 应用没有 `LANG` 时是 `en`）记一整天。
 
 ### 项目名（`internal/project`）
 

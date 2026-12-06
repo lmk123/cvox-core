@@ -2,12 +2,29 @@ package notify
 
 import (
 	"context"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
 )
 
+// fakePath makes lookPath find only the given executables.
+func fakePath(t *testing.T, installed ...string) {
+	t.Helper()
+	prev := lookPath
+	lookPath = func(name string) (string, error) {
+		for _, n := range installed {
+			if n == name {
+				return "/usr/bin/" + name, nil
+			}
+		}
+		return "", exec.ErrNotFound
+	}
+	t.Cleanup(func() { lookPath = prev })
+}
+
 func TestSpeakCmd(t *testing.T) {
+	fakePath(t, "espeak", "espeak-ng")
 	ctx := context.Background()
 	msg := "-dash first, from proj"
 
@@ -39,5 +56,25 @@ func TestSpeakCmd(t *testing.T) {
 	}
 	if speakCmd(ctx, "plan9", msg) != nil {
 		t.Errorf("unknown OS should have no engine")
+	}
+}
+
+func TestSpeakCmdEspeakFallback(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		installed []string
+		want      string
+	}{
+		{[]string{"espeak"}, "espeak"},
+		{[]string{"espeak", "espeak-ng"}, "espeak"},
+		{[]string{"espeak-ng"}, "espeak-ng"},
+		// Neither installed: keep "espeak" so the error names the usual engine.
+		{nil, "espeak"},
+	} {
+		fakePath(t, tc.installed...)
+		cmd := speakCmd(ctx, "linux", "hi")
+		if want := []string{tc.want, "--", "hi"}; !reflect.DeepEqual(cmd.Args, want) {
+			t.Errorf("installed %v: args = %v, want %v", tc.installed, cmd.Args, want)
+		}
 	}
 }

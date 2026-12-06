@@ -39,22 +39,26 @@ func TestDetectLanguage(t *testing.T) {
 		cmdErr error
 		env    map[string]string
 		want   string
+		// probed is false only when the probe command failed.
+		probed bool
 	}{
-		{"darwin takes first supported AppleLanguages entry", "darwin", appleOut, nil, map[string]string{"LANG": "ja_JP.UTF-8"}, "zh-cn"},
-		{"darwin falls back to env when defaults fails", "darwin", "", errors.New("boom"), map[string]string{"LANG": "ja_JP.UTF-8"}, "ja"},
-		{"darwin falls back to env when no entry is supported", "darwin", "(\n    \"fr-FR\"\n)\n", nil, map[string]string{"LANG": "ko_KR.UTF-8"}, "ko"},
-		{"windows uses UI culture", "windows", "ja-JP\r\n", nil, nil, "ja"},
-		{"windows falls back to env", "windows", "", errors.New("no powershell"), map[string]string{"LANG": "zh_CN.UTF-8"}, "zh-cn"},
-		{"linux uses LANG", "linux", "", nil, map[string]string{"LANG": "zh_CN.UTF-8"}, "zh-cn"},
-		{"LC_ALL beats LANG", "linux", "", nil, map[string]string{"LC_ALL": "ko_KR.UTF-8", "LANG": "ja_JP.UTF-8"}, "ko"},
-		{"LC_MESSAGES beats LANG", "linux", "", nil, map[string]string{"LC_MESSAGES": "ja_JP.UTF-8", "LANG": "zh_CN.UTF-8"}, "ja"},
-		{"C locale is skipped", "linux", "", nil, map[string]string{"LC_ALL": "C.UTF-8", "LANG": "ja_JP.UTF-8"}, "ja"},
-		{"unsupported env locale is en", "linux", "", nil, map[string]string{"LANG": "fr_FR.UTF-8"}, "en"},
-		{"nothing set is en", "linux", "", nil, nil, "en"},
+		{"darwin takes first supported AppleLanguages entry", "darwin", appleOut, nil, map[string]string{"LANG": "ja_JP.UTF-8"}, "zh-cn", true},
+		{"darwin falls back to env when defaults fails", "darwin", "", errors.New("boom"), map[string]string{"LANG": "ja_JP.UTF-8"}, "ja", false},
+		{"darwin falls back to env when no entry is supported", "darwin", "(\n    \"fr-FR\"\n)\n", nil, map[string]string{"LANG": "ko_KR.UTF-8"}, "ko", true},
+		{"windows uses UI culture", "windows", "ja-JP\r\n", nil, nil, "ja", true},
+		{"windows falls back to env", "windows", "", errors.New("no powershell"), map[string]string{"LANG": "zh_CN.UTF-8"}, "zh-cn", false},
+		{"windows probe failure without env is en", "windows", "", errors.New("timeout"), nil, "en", false},
+		{"windows unsupported UI culture falls back to env", "windows", "fr-FR\r\n", nil, map[string]string{"LANG": "ko_KR.UTF-8"}, "ko", true},
+		{"linux uses LANG", "linux", "", nil, map[string]string{"LANG": "zh_CN.UTF-8"}, "zh-cn", true},
+		{"LC_ALL beats LANG", "linux", "", nil, map[string]string{"LC_ALL": "ko_KR.UTF-8", "LANG": "ja_JP.UTF-8"}, "ko", true},
+		{"LC_MESSAGES beats LANG", "linux", "", nil, map[string]string{"LC_MESSAGES": "ja_JP.UTF-8", "LANG": "zh_CN.UTF-8"}, "ja", true},
+		{"C locale is skipped", "linux", "", nil, map[string]string{"LC_ALL": "C.UTF-8", "LANG": "ja_JP.UTF-8"}, "ja", true},
+		{"unsupported env locale is en", "linux", "", nil, map[string]string{"LANG": "fr_FR.UTF-8"}, "en", true},
+		{"nothing set is en", "linux", "", nil, nil, "en", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := detectLanguage(langProbe{
+			got, probed := detectLanguage(langProbe{
 				goos:   tt.goos,
 				getenv: func(k string) string { return tt.env[k] },
 				run: func(string, ...string) (string, error) {
@@ -64,8 +68,8 @@ func TestDetectLanguage(t *testing.T) {
 					return tt.cmdOut, tt.cmdErr
 				},
 			})
-			if got != tt.want {
-				t.Errorf("detectLanguage() = %q, want %q", got, tt.want)
+			if got != tt.want || probed != tt.probed {
+				t.Errorf("detectLanguage() = %q, %v; want %q, %v", got, probed, tt.want, tt.probed)
 			}
 		})
 	}

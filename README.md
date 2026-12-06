@@ -13,8 +13,9 @@ deserves a voice alert, and speak it.
 - `Stop` → "Claude Code task completed, from {project}"
 - every other event is ignored
 
-Speech uses the OS engine: `say` on macOS, `espeak` on Linux, SAPI through
-PowerShell on Windows. There are no desktop notifications.
+Speech uses the OS engine: `say` on macOS, `espeak` on Linux (`espeak-ng`
+when only that is installed), SAPI through PowerShell on Windows. There are no
+desktop notifications.
 
 ## Interface with the plugin
 
@@ -89,9 +90,10 @@ silently falls through to the next source.
 With `language: auto`, the system language is detected (macOS
 `AppleLanguages`, Windows `Get-UICulture`, then `LC_ALL` / `LC_MESSAGES` /
 `LANG`). The result is cached in `$CLAUDE_PLUGIN_DATA/detected-language` for
-24 hours so the probe command doesn't run on every event. Without
-`CLAUDE_PLUGIN_DATA` it is detected on every alert. Detection is skipped when
-a custom message is set.
+24 hours so the probe command doesn't run on every event. When the probe
+command fails or times out, the environment fallback is used for that alert
+but not cached. Without `CLAUDE_PLUGIN_DATA` it is detected on every alert.
+Detection is skipped when a custom message is set.
 
 ### Debug log
 

@@ -19,34 +19,51 @@ type langProbe struct {
 // DetectLanguage guesses the user's preferred language from the OS and
 // returns a supported Locales key (DefaultLanguage if nothing matches). It runs
 // a short external command on macOS/Windows; Resolve caches its result.
-func DetectLanguage() string {
+//
+// probed is false when that command failed (an error or the timeout): the
+// code is then only the environment fallback, not the system language, and
+// must not be cached.
+func DetectLanguage() (code string, probed bool) {
 	return detectLanguage(langProbe{goos: runtime.GOOS, getenv: os.Getenv, run: runProbeCmd})
 }
 
-func detectLanguage(p langProbe) string {
+func detectLanguage(p langProbe) (code string, probed bool) {
 	// The OS UI language is the most reliable signal: GUI apps such as Claude
 	// Desktop often run without LANG, and terminals may set LANG=en_US.UTF-8
 	// regardless of the system language.
+	probed = true
 	switch p.goos {
 	case "darwin":
-		if out, err := p.run("defaults", "read", "-g", "AppleLanguages"); err == nil {
-			// AppleLanguages is the user's ordered preference list; take the
-			// first entry there is a built-in text for.
-			for _, tag := range parseAppleLanguages(out) {
-				if code, ok := matchLanguage(tag); ok {
-					return code
-				}
+		out, err := p.run("defaults", "read", "-g", "AppleLanguages")
+		if err != nil {
+			probed = false
+			break
+		}
+		// AppleLanguages is the user's ordered preference list; take the
+		// first entry there is a built-in text for.
+		for _, tag := range parseAppleLanguages(out) {
+			if code, ok := matchLanguage(tag); ok {
+				return code, true
 			}
 		}
 	case "windows":
-		if out, err := p.run("powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-UICulture).Name"); err == nil {
-			if code, ok := matchLanguage(out); ok {
-				return code
-			}
+		out, err := p.run("powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-UICulture).Name")
+		if err != nil {
+			probed = false
+			break
+		}
+		if code, ok := matchLanguage(out); ok {
+			return code, true
 		}
 	}
+	return envLanguage(p.getenv), probed
+}
+
+// envLanguage reads the language from the locale environment variables, or
+// DefaultLanguage when none is set.
+func envLanguage(getenv func(string) string) string {
 	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		v := p.getenv(key)
+		v := getenv(key)
 		if v == "" {
 			continue
 		}

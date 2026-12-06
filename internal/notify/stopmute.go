@@ -51,6 +51,13 @@ import (
 // user's next turn. If that happens right after a muted session_pending Stop
 // (and the child's own Stop was muted as child_session), nothing alerts. The
 // cap's value is not visible in the transcript, so cvox-core can't account for it.
+//
+// Known gap in rule 2: the app doesn't wake the parent for a child session
+// started in a folder never opened in Claude Desktop, on an SSH host or from a
+// saved environment (rule 3 alerts for those starts, see
+// wakingStartSessionIDs), yet rule 2 still mutes that child's automated
+// turns, so nothing alerts when it finishes. A child's transcript doesn't say
+// how it was started, so cvox-core can't tell.
 
 const (
 	muteReasonBackgroundTasks = "background_tasks"

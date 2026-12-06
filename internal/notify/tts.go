@@ -14,7 +14,7 @@ type engine int
 const (
 	engineNone   engine = iota
 	engineSay           // macOS `say`
-	engineEspeak        // Linux `espeak`
+	engineEspeak        // Linux `espeak`, or `espeak-ng` when only that is installed
 	engineSAPI          // Windows SAPI via PowerShell
 )
 
@@ -39,6 +39,22 @@ const sapiScript = `Add-Type -AssemblyName System.Speech; ` +
 	`$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ` +
 	`$s.Speak($env:CVOX_MSG)`
 
+// lookPath finds an executable in PATH; tests replace it.
+var lookPath = exec.LookPath
+
+// espeakCommand returns "espeak", or "espeak-ng" when only espeak-ng is on
+// PATH: Debian and Ubuntu ship /usr/bin/espeak in a separate compatibility
+// package, so an espeak-ng install alone has no `espeak`. Both take the same
+// arguments.
+func espeakCommand() string {
+	if _, err := lookPath("espeak"); err != nil {
+		if _, err := lookPath("espeak-ng"); err == nil {
+			return "espeak-ng"
+		}
+	}
+	return "espeak"
+}
+
 // speakTimeout bounds one utterance, so a hung TTS engine can't hold the hook
 // until Claude Code's own hook timeout.
 const speakTimeout = 30 * time.Second
@@ -51,7 +67,7 @@ func speakCmd(ctx context.Context, goos, message string) *exec.Cmd {
 		// "--" so a message starting with "-" isn't taken as an option.
 		return exec.CommandContext(ctx, "say", "--", message)
 	case engineEspeak:
-		return exec.CommandContext(ctx, "espeak", "--", message)
+		return exec.CommandContext(ctx, espeakCommand(), "--", message)
 	case engineSAPI:
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", sapiScript)
 		cmd.Env = append(os.Environ(), "CVOX_MSG="+message)

@@ -27,11 +27,14 @@ func Resolve(option, dataDir string) string {
 }
 
 // cachedDetect returns the language cached in dataDir when it is a supported
-// code younger than cacheTTL, else runs detect and caches its result. Cache
-// errors only cost a fresh detection.
-func cachedDetect(dataDir string, now time.Time, detect func() string) string {
+// code younger than cacheTTL, else runs detect and caches its result. A result
+// detect reports as not probed (the OS probe command failed) is used but not
+// cached, so a slow or failing probe isn't remembered as the system language
+// for a whole day. Cache errors only cost a fresh detection.
+func cachedDetect(dataDir string, now time.Time, detect func() (string, bool)) string {
 	if dataDir == "" {
-		return detect()
+		code, _ := detect()
+		return code
 	}
 	path := filepath.Join(dataDir, CacheFile)
 	if fi, err := os.Stat(path); err == nil && now.Sub(fi.ModTime()) < cacheTTL {
@@ -41,8 +44,10 @@ func cachedDetect(dataDir string, now time.Time, detect func() string) string {
 			}
 		}
 	}
-	code := detect()
-	_ = writeFileAtomic(path, []byte(code+"\n"))
+	code, probed := detect()
+	if probed {
+		_ = writeFileAtomic(path, []byte(code+"\n"))
+	}
 	return code
 }
 
