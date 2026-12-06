@@ -190,3 +190,42 @@ func TestRunAutoLanguageUsesCache(t *testing.T) {
 	h.run(event("Stop", map[string]any{"cwd": "/work/alpha"}))
 	h.wantSpoken("Claude Code 작업이 완료되었습니다, alpha 에서")
 }
+
+func TestRunProjectName(t *testing.T) {
+	h := newHarness(t)
+	h.setOption("LANGUAGE", "en")
+	root := t.TempDir()
+	repo := filepath.Join(root, "myrepo")
+	wt := filepath.Join(repo, ".claude", "worktrees", "frosty-burnell-ed71e8")
+	gitdir := filepath.Join(repo, ".git", "worktrees", "frosty-burnell-ed71e8")
+	for _, d := range []string{wt, gitdir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(gitdir, "commondir"), "../..\n")
+	mustWrite(t, filepath.Join(wt, ".git"), "gitdir: "+gitdir+"\n")
+
+	// A Desktop worktree speaks the main repository's name.
+	h.run(event("Stop", map[string]any{"cwd": wt}))
+	// .cvox.yml under CLAUDE_PROJECT_DIR wins over git.
+	mustWrite(t, filepath.Join(wt, ".cvox.yml"), "project: Shiny App\n")
+	h.env["CLAUDE_PROJECT_DIR"] = wt
+	h.run(event("Stop", map[string]any{"cwd": filepath.Join(root, "unrelated")}))
+	// No cwd in the payload: the process cwd is used.
+	delete(h.env, "CLAUDE_PROJECT_DIR")
+	h.cwd = wt
+	h.run(event("Stop", nil))
+	h.wantSpoken(
+		"Claude Code task completed, from myrepo",
+		"Claude Code task completed, from Shiny App",
+		"Claude Code task completed, from Shiny App",
+	)
+}
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

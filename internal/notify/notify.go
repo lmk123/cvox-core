@@ -10,11 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"path/filepath"
 	"strings"
 
 	"github.com/lmk123/cvox-core/internal/locale"
 	"github.com/lmk123/cvox-core/internal/options"
+	"github.com/lmk123/cvox-core/internal/project"
 )
 
 // hookInput is the subset of the hook stdin payload cvox-core reads.
@@ -31,6 +31,10 @@ type hookInput struct {
 
 // envPluginData names the plugin's persistent data directory (may be unset).
 const envPluginData = "CLAUDE_PLUGIN_DATA"
+
+// envProjectDir names the project root Claude Code was started in (may be
+// unset). It is searched for .cvox.yml before the hook's cwd.
+const envProjectDir = "CLAUDE_PROJECT_DIR"
 
 // Event keys: which alert a hook event drives.
 const (
@@ -114,7 +118,10 @@ func Run(r io.Reader, env Env) {
 		lang := locale.Resolve(opts.Language, env.Getenv(envPluginData))
 		message = builtinMessage(key, lang)
 	}
-	message = strings.ReplaceAll(message, "{project}", filepath.Base(cwd))
+	if strings.Contains(message, "{project}") {
+		name := project.Name(env.Getenv(envProjectDir), cwd)
+		message = strings.ReplaceAll(message, "{project}", name)
+	}
 	_ = speakFunc(message)
 }
 
