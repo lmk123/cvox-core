@@ -92,7 +92,9 @@ With `language: auto`, the system language is detected (macOS
 `LANG`). The result is cached in `$CLAUDE_PLUGIN_DATA/detected-language` for
 24 hours so the probe command doesn't run on every event. When the probe
 command fails or times out, the environment fallback is used for that alert
-but not cached. Without `CLAUDE_PLUGIN_DATA` it is detected on every alert.
+but not cached; the same goes for Linux and other systems with no probe
+command, where the environment is read on every alert. Without
+`CLAUDE_PLUGIN_DATA` it is detected on every alert.
 Detection is skipped when a custom message is set.
 
 ### Debug log
@@ -119,7 +121,8 @@ These are not configurable.
 - **PermissionRequest**: Claude Desktop's Preview/Browser tools
   (`mcp__Claude_Preview__*`, `mcp__Claude_Browser__*`) are auto-approved
   without a dialog, so they stay silent. `preview_start` does show a dialog and
-  still alerts.
+  still alerts. A Browser tool asking to allow a new site stays silent too: the
+  payload can't tell that case apart.
 - **Stop** only alerts when the session is really waiting for the user. It
   stays silent when a background subagent is still running, when a Claude
   Desktop child session finishes a turn it didn't get from the user, and when

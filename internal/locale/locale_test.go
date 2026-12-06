@@ -39,7 +39,7 @@ func TestDetectLanguage(t *testing.T) {
 		cmdErr error
 		env    map[string]string
 		want   string
-		// probed is false only when the probe command failed.
+		// probed is false when no probe command answered (failed, or none on linux).
 		probed bool
 	}{
 		{"darwin takes first supported AppleLanguages entry", "darwin", appleOut, nil, map[string]string{"LANG": "ja_JP.UTF-8"}, "zh-cn", true},
@@ -49,12 +49,12 @@ func TestDetectLanguage(t *testing.T) {
 		{"windows falls back to env", "windows", "", errors.New("no powershell"), map[string]string{"LANG": "zh_CN.UTF-8"}, "zh-cn", false},
 		{"windows probe failure without env is en", "windows", "", errors.New("timeout"), nil, "en", false},
 		{"windows unsupported UI culture falls back to env", "windows", "fr-FR\r\n", nil, map[string]string{"LANG": "ko_KR.UTF-8"}, "ko", true},
-		{"linux uses LANG", "linux", "", nil, map[string]string{"LANG": "zh_CN.UTF-8"}, "zh-cn", true},
-		{"LC_ALL beats LANG", "linux", "", nil, map[string]string{"LC_ALL": "ko_KR.UTF-8", "LANG": "ja_JP.UTF-8"}, "ko", true},
-		{"LC_MESSAGES beats LANG", "linux", "", nil, map[string]string{"LC_MESSAGES": "ja_JP.UTF-8", "LANG": "zh_CN.UTF-8"}, "ja", true},
-		{"C locale is skipped", "linux", "", nil, map[string]string{"LC_ALL": "C.UTF-8", "LANG": "ja_JP.UTF-8"}, "ja", true},
-		{"unsupported env locale is en", "linux", "", nil, map[string]string{"LANG": "fr_FR.UTF-8"}, "en", true},
-		{"nothing set is en", "linux", "", nil, nil, "en", true},
+		{"linux uses LANG", "linux", "", nil, map[string]string{"LANG": "zh_CN.UTF-8"}, "zh-cn", false},
+		{"LC_ALL beats LANG", "linux", "", nil, map[string]string{"LC_ALL": "ko_KR.UTF-8", "LANG": "ja_JP.UTF-8"}, "ko", false},
+		{"LC_MESSAGES beats LANG", "linux", "", nil, map[string]string{"LC_MESSAGES": "ja_JP.UTF-8", "LANG": "zh_CN.UTF-8"}, "ja", false},
+		{"C locale is skipped", "linux", "", nil, map[string]string{"LC_ALL": "C.UTF-8", "LANG": "ja_JP.UTF-8"}, "ja", false},
+		{"unsupported env locale is en", "linux", "", nil, map[string]string{"LANG": "fr_FR.UTF-8"}, "en", false},
+		{"nothing set is en", "linux", "", nil, nil, "en", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

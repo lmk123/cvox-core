@@ -66,6 +66,23 @@ func TestCachedDetectExpires(t *testing.T) {
 	}
 }
 
+func TestCachedDetectFutureCacheExpires(t *testing.T) {
+	// A cache dated in the future (the clock was set back) is not fresh.
+	dir := t.TempDir()
+	path := filepath.Join(dir, CacheFile)
+	if err := os.WriteFile(path, []byte("ja\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(72 * time.Hour)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+	detect, n := counter("ko")
+	if got := cachedDetect(dir, time.Now(), detect); got != "ko" || *n != 1 {
+		t.Errorf("future cache: got %q (detections %d), want ko (1)", got, *n)
+	}
+}
+
 func TestCachedDetectIgnoresBadCache(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, CacheFile), []byte("klingon\n"), 0o644); err != nil {

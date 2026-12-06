@@ -130,6 +130,28 @@ func TestRunDebugLogMalformedAndMutedTool(t *testing.T) {
 	}
 }
 
+func TestRunDebugLogNamelessEvent(t *testing.T) {
+	// A payload without a (usable) hook_event_name is ignored but logged.
+	h, logPath := debugHarness(t)
+	h.run(`{}`)
+	h.run(`{"hook_event_name":1}`)
+	h.wantSpoken()
+
+	lines := logLines(t, logPath)
+	if len(lines) != 3 {
+		t.Fatalf("log lines = %q, want 3", lines)
+	}
+	if !strings.HasSuffix(lines[0], "event= tool= cwd="+h.cwd) {
+		t.Errorf("line 1 = %q", lines[0])
+	}
+	if !strings.Contains(lines[1], `error="decode stdin (continuing): `) {
+		t.Errorf("line 2 = %q, want the type error", lines[1])
+	}
+	if !strings.HasSuffix(lines[2], "event= tool= cwd="+h.cwd) {
+		t.Errorf("line 3 = %q", lines[2])
+	}
+}
+
 func TestRunDebugLogSwitchedOffAndSpeakError(t *testing.T) {
 	h, logPath := debugHarness(t)
 	h.setOption("PERMISSION_ENABLED", "false")

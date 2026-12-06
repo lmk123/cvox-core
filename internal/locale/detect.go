@@ -20,9 +20,11 @@ type langProbe struct {
 // returns a supported Locales key (DefaultLanguage if nothing matches). It runs
 // a short external command on macOS/Windows; Resolve caches its result.
 //
-// probed is false when that command failed (an error or the timeout): the
-// code is then only the environment fallback, not the system language, and
-// must not be cached.
+// probed is false when no OS command answered: it failed (an error or the
+// timeout), or the OS has none to run (Linux and the rest). The code is then
+// only the environment fallback, not the system language, and must not be
+// cached: it can differ between processes, and reading it again costs
+// nothing.
 func DetectLanguage() (code string, probed bool) {
 	return detectLanguage(langProbe{goos: runtime.GOOS, getenv: os.Getenv, run: runProbeCmd})
 }
@@ -31,14 +33,14 @@ func detectLanguage(p langProbe) (code string, probed bool) {
 	// The OS UI language is the most reliable signal: GUI apps such as Claude
 	// Desktop often run without LANG, and terminals may set LANG=en_US.UTF-8
 	// regardless of the system language.
-	probed = true
+	probed = false
 	switch p.goos {
 	case "darwin":
 		out, err := p.run("defaults", "read", "-g", "AppleLanguages")
 		if err != nil {
-			probed = false
 			break
 		}
+		probed = true
 		// AppleLanguages is the user's ordered preference list; take the
 		// first entry there is a built-in text for.
 		for _, tag := range parseAppleLanguages(out) {
@@ -49,9 +51,9 @@ func detectLanguage(p langProbe) (code string, probed bool) {
 	case "windows":
 		out, err := p.run("powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-UICulture).Name")
 		if err != nil {
-			probed = false
 			break
 		}
+		probed = true
 		if code, ok := matchLanguage(out); ok {
 			return code, true
 		}

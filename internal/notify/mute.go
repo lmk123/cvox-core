@@ -15,6 +15,11 @@ const muteReasonTool = "tool"
 // prompted. Mute the whole tool namespace (mcp__Claude_Preview__* and its
 // newer name mcp__Claude_Browser__*) to kill that spurious sound.
 //
+// Known gap: a Browser tool acting on a site the user hasn't allowed yet asks
+// the user to allow it, and that prompt stays silent too. The payload doesn't
+// say whether the site is allowed, and un-muting the tools would sound on
+// every auto-approved browser action, so the trade-off stays.
+//
 // Patterns: only `*` is special (matches any run of chars, incl. empty). A
 // leading `!` negates (un-mutes). Patterns are evaluated in order; the last one
 // that matches a tool name wins — so add e.g.

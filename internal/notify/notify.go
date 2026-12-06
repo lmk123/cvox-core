@@ -114,9 +114,8 @@ func Run(r io.Reader, env Env) {
 		}
 		log.errorf("decode stdin (continuing): %v", err)
 	}
-	if input.HookEventName == "" {
-		return
-	}
+	// A payload without a usable hook_event_name maps to no alert (eventKey)
+	// but is still logged below, like any other ignored event.
 	cwd := input.Cwd
 	if cwd == "" {
 		cwd = env.Cwd

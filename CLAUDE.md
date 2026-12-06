@@ -70,6 +70,7 @@ goreleaser release --snapshot --clean --skip=publish   # 产物在 dist/
 - `PermissionRequest` 在工具进入权限流程时触发，早于对话框出现。Claude Desktop 的 Preview 工具会被自动批准、从不显示对话框，但 hook 仍然触发。hook 输入没有字段能区分「真实确认 vs 自动批准」（只有 `tool_name`/`tool_input`/`permission_suggestions`，且 `permission_suggestions` 是否存在与对话框是否出现不相关，甚至相反），所以只能按 `tool_name` 匹配名单静音。
 - 语法：单数组，仅 `*` 通配，`!` 前缀否定，后匹配项胜出（镜像 Claude Code 权限规则）。
 - 当前覆盖 `mcp__Claude_Preview__*` 和 `mcp__Claude_Browser__*`（同一套工具在新旧 MCP server 名下的两个命名空间），各自否定 `preview_start`（它确实会弹确认框）。如果发现别的 Preview 工具也弹框，加 `"!mcp__Claude_Browser__preview_xxx"`。
+- 已知缺口：Browser 工具操作用户还没允许的站点时会请求用户允许，这个确认也被静音。hook 输入看不出站点是否已允许，按名字取消静音又会让每次自动批准的浏览器操作都响，保留现状。
 - 内置、不暴露配置。debug 日志原因 `muted=tool`。
 
 ### Stop 内置静音（`stopmute.go`）
@@ -83,11 +84,12 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
    - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；用户中途打的字实测为 `origin.kind == "human"`，照常提醒；没有 `origin` 或 kind 没见过也当作用户插话，照常提醒（fail-open）。
    - 原因 `child_session`。
 3. 任何会话（主会话也算）里，本轮来源是已知自动来源、中途没插入用户消息（判定同第 2 条），并且本轮成功开出了一个会回头唤醒自己的 Desktop 会话：
-   - 本轮有 `type == "assistant"` 条目里的 `tool_use`，`name` 是 `start_session` 或以 `__start_session` 结尾（`restart_session` 不算），`input.wake_when_done == true`。只认 `assistant` 条目：`api-request-blob` 条目也会重复带 tool_use 块。
+   - 本轮有 `type == "assistant"` 条目里的 `tool_use`，`name` 是 `start_session` 或以 `__start_session` 结尾（`restart_session` 不算）。只认 `assistant` 条目：`api-request-blob` 条目也会重复带 tool_use 块。
+   - 不看 `input.wake_when_done`：start_session 工具说明写明本地会话结束一轮后，应用不论是否设置它都会唤醒父会话（设为 `true` 只额外覆盖 brief 没发出去的情况，结果是 `Started session` 时不会发生）。
    - 只认本项目里的本地启动：`input.target` 缺失或是 `"local"`，且没有 `cwd`/`host`/`preset`。云端会话不会回头唤醒；新会话的目录从没在 Claude Desktop 打开过时应用也不唤醒父会话，开到别的目录、SSH 主机或已保存环境的会话可能就是这样，判断不了，照常提醒；没见过的 `target` 值同样照常提醒。
    - 按 `tool_use_id` 配对的 `tool_result`（`type == "user"` 条目里）不是 `is_error`，且文本（字符串，或数组里第一个 `text` 块）以 `Started session` 开头。
    - 典型场景：主会话被上一轮子会话的回报唤醒（`host_synthetic`），开出下一轮后停下，下一轮结束还会唤醒它。原因 `session_pending`；子会话同时满足第 2、3 条时报 `child_session`。
-   - 照常提醒：没开新会话的总结轮、转告子会话提问的轮、应用拒绝开会话改为提卡片的轮（结果不是 `Started session`）、`wake_when_done` 缺失或不是布尔 `true`、云端/别的目录/SSH/已保存环境、结果报错、有 tool_use 没 tool_result（被中断）、用户亲手发起（`human`/`sdk`）的轮。
+   - 照常提醒：没开新会话的总结轮、转告子会话提问的轮、应用拒绝开会话改为提卡片的轮（结果不是 `Started session`）、`input` 解码失败、云端/别的目录/SSH/已保存环境、结果报错、有 tool_use 没 tool_result（被中断）、用户亲手发起（`human`/`sdk`）的轮。
 
 - 主会话被 task-notification / 子会话消息唤醒后停下的那一轮照常提醒（主会话首条 prompt 是 `human`，不适用第 2 条），除非满足第 3 条。
 - **全部 fail-open**：`turnOrigin` 是未文档化的内部字段，transcript 读不到、字段缺失、JSON 坏、找不到对应条目、`turnOrigin` 是没见过的值，都照常提醒。宁可多响，不可漏响。
@@ -95,7 +97,7 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 - 未核实：Desktop 本地子会话运行时是否出现在父会话的 `background_tasks` 里。
 - 未核实：以 fork 方式开出的子会话，transcript 是否复制父会话历史。如果会，第一条真实 prompt 是父会话的 `human`，子会话会被当成主会话照常提醒（只是多响）。
 - 已知缺口（第 3 条）：Claude Desktop 在连续很多次子会话回报都没有用户消息后不再自动唤醒会话。若这正好发生在一次被 `session_pending` 静音的 Stop 之后，整条链停下时不会有任何提醒。上限值在 transcript 里看不到，无法据此判断，不处理。
-- 已知缺口（第 2 条）：应用不会被开到别的目录（从没在 Claude Desktop 打开过）、SSH 主机或已保存环境的子会话唤醒父会话（第 3 条因此对这类启动照常提醒），但这类子会话自己的自动轮仍按第 2 条静音，子会话做完时不会有任何提醒。子会话的 transcript 里看不出自己是怎么开出来的，无法判断，不处理。
+- 已知缺口（第 2 条）：应用不会被开到别的目录（从没在 Claude Desktop 打开过）、SSH 主机或已保存环境的子会话唤醒父会话（第 3 条因此对这类启动照常提醒），也不会被用户自己启动的子会话（比如点开父会话提的任务卡片）唤醒，但这类子会话自己的自动轮仍按第 2 条静音，子会话做完时不会有任何提醒。子会话的 transcript 里看不出自己是怎么开出来的，无法判断，不处理。
 
 ### TTS（`tts.go`）
 
@@ -108,7 +110,7 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 
 - `ResolveLanguage` 归一化：小写、`_`→`-`、去掉 `.UTF-8`/`@xxx` 后缀，先精确匹配再按主语言匹配，所有中文变体 → `zh-cn`，不支持的回退 `en`。
 - `DetectLanguage`：macOS 读 `defaults read -g AppleLanguages` 取第一个受支持项，Windows 读 `(Get-UICulture).Name`，都失败时按 `LC_ALL` → `LC_MESSAGES` → `LANG` 取第一个已设置的值（跳过 `C`/`POSIX`；第一个已设置的值即生效 locale，不支持也不再往后找）。先看系统 UI 语言，因为 Claude Desktop 这类 GUI 应用常常没有 `LANG`，终端的 `LANG` 也可能与系统语言无关。
-- `auto` 的探测结果缓存在 `$CLAUDE_PLUGIN_DATA/detected-language`，24 小时过期（按 mtime），原子写入（临时文件 + rename）。没有 `CLAUDE_PLUGIN_DATA` 就每次探测；缓存内容不是受支持的语言代码就重新探测。探测命令失败（报错或 5 秒超时）时靠环境变量回退得到的结果只用于本次、不写缓存，否则一次 PowerShell 慢启动就会把回退语言（GUI 应用没有 `LANG` 时是 `en`）记一整天。
+- `auto` 的探测结果缓存在 `$CLAUDE_PLUGIN_DATA/detected-language`，24 小时过期（按 mtime；mtime 在未来也算过期），原子写入（临时文件 + rename）。没有 `CLAUDE_PLUGIN_DATA` 就每次探测；缓存内容不是受支持的语言代码就重新探测。探测命令失败（报错或 5 秒超时）时靠环境变量回退得到的结果只用于本次、不写缓存，否则一次 PowerShell 慢启动就会把回退语言（GUI 应用没有 `LANG` 时是 `en`）记一整天。Linux 等没有探测命令的系统同理：环境变量每次现读、不写缓存（读它几乎不花时间，不同 `LANG` 的进程也不会互相覆盖）。
 
 ### 项目名（`internal/project`）
 

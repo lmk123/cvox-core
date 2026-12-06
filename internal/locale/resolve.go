@@ -28,16 +28,17 @@ func Resolve(option, dataDir string) string {
 
 // cachedDetect returns the language cached in dataDir when it is a supported
 // code younger than cacheTTL, else runs detect and caches its result. A result
-// detect reports as not probed (the OS probe command failed) is used but not
+// detect reports as not probed (no OS probe command answered) is used but not
 // cached, so a slow or failing probe isn't remembered as the system language
-// for a whole day. Cache errors only cost a fresh detection.
+// for a whole day. A cache dated in the future (the clock was set back) counts
+// as expired. Cache errors only cost a fresh detection.
 func cachedDetect(dataDir string, now time.Time, detect func() (string, bool)) string {
 	if dataDir == "" {
 		code, _ := detect()
 		return code
 	}
 	path := filepath.Join(dataDir, CacheFile)
-	if fi, err := os.Stat(path); err == nil && now.Sub(fi.ModTime()) < cacheTTL {
+	if fi, err := os.Stat(path); err == nil && fresh(now.Sub(fi.ModTime())) {
 		if b, err := os.ReadFile(path); err == nil {
 			if code := strings.TrimSpace(string(b)); isSupported(code) {
 				return code
@@ -49,6 +50,11 @@ func cachedDetect(dataDir string, now time.Time, detect func() (string, bool)) s
 		_ = writeFileAtomic(path, []byte(code+"\n"))
 	}
 	return code
+}
+
+// fresh reports whether a cache of the given age may be reused.
+func fresh(age time.Duration) bool {
+	return age >= 0 && age < cacheTTL
 }
 
 func isSupported(code string) bool {

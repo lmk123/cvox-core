@@ -334,6 +334,22 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 			startSessionUse("toolu_w1", true),
 			`{"type":"user","promptId":"w1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_w1","content":"Started session \"Round 2\" (session_id: local_1)."}]}}`,
 		}, muteReasonSessionPending},
+		// The app wakes the parent whether or not wake_when_done is set.
+		{"wake_when_done absent", []string{
+			woken,
+			startSessionUse("toolu_w1", nil),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+		}, muteReasonSessionPending},
+		{"wake_when_done false", []string{
+			woken,
+			startSessionUse("toolu_w1", false),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+		}, muteReasonSessionPending},
+		{"wake_when_done mistyped", []string{
+			woken,
+			startSessionUse("toolu_w1", "true"),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+		}, muteReasonSessionPending},
 
 		// Must alert.
 		{"final summary turn starts nothing", []string{
@@ -349,14 +365,9 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 			startSessionUse("toolu_w1", nil),
 			toolResultFor("w1", "toolu_w1", "Proposed a task card (task_id: task_ab12). The user can start it.", false),
 		}, ""},
-		{"wake_when_done false", []string{
+		{"start_session input doesn't decode", []string{
 			woken,
-			startSessionUse("toolu_w1", false),
-			toolResultFor("w1", "toolu_w1", startedText, false),
-		}, ""},
-		{"wake_when_done mistyped", []string{
-			woken,
-			startSessionUse("toolu_w1", "true"),
+			`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_w1","name":"mcp__ccd_session__start_session","input":{"initiation":"user_asked","cwd":42}}]}}`,
 			toolResultFor("w1", "toolu_w1", startedText, false),
 		}, ""},
 		{"start_session result is an error", []string{
