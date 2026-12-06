@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/lmk123/cvox-core/internal/locale"
 	"github.com/lmk123/cvox-core/internal/options"
@@ -64,7 +65,8 @@ type Env struct {
 	// StdinIsTTY makes Run a no-op, so running `cvox-core notify` by hand in a
 	// terminal doesn't hang waiting for input.
 	StdinIsTTY bool
-	// Stderr receives the debug log when there is no plugin data directory.
+	// Stderr receives the debug log when there is no plugin data directory
+	// (or it can't be written).
 	Stderr io.Writer
 }
 
@@ -79,8 +81,19 @@ func Run(r io.Reader, env Env) {
 	}
 	opts := options.FromEnv(env.Getenv)
 
+	log := debugLog{
+		enabled: opts.Debug,
+		dataDir: env.Getenv(envPluginData),
+		stderr:  env.Stderr,
+		now:     time.Now,
+	}
+
 	raw, err := io.ReadAll(r)
-	if err != nil || strings.TrimSpace(string(raw)) == "" {
+	if err != nil {
+		log.errorf("read stdin: %v", err)
+		return
+	}
+	if strings.TrimSpace(string(raw)) == "" {
 		return
 	}
 	var input hookInput
@@ -89,8 +102,10 @@ func Run(r io.Reader, env Env) {
 		// decoded; only the rule that needs the bad field loses its input.
 		var typeErr *json.UnmarshalTypeError
 		if !errors.As(err, &typeErr) {
+			log.errorf("decode stdin: %v", err)
 			return
 		}
+		log.errorf("decode stdin (continuing): %v", err)
 	}
 	if input.HookEventName == "" {
 		return
@@ -111,6 +126,10 @@ func Run(r io.Reader, env Env) {
 		muteReason = muteReasonFor(key, input)
 	}
 
+	// In debug mode every received event is logged, including the ones that
+	// are ignored, switched off or muted below.
+	log.event(input, cwd, muteReason)
+
 	if key == "" || !enabled || muteReason != "" {
 		return
 	}
@@ -122,7 +141,9 @@ func Run(r io.Reader, env Env) {
 		name := project.Name(env.Getenv(envProjectDir), cwd)
 		message = strings.ReplaceAll(message, "{project}", name)
 	}
-	_ = speakFunc(message)
+	if err := speakFunc(message); err != nil {
+		log.errorf("speak: %v", err)
+	}
 }
 
 // alertFor returns whether the alert for key is on and its custom message
