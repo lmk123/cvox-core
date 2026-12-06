@@ -1,0 +1,50 @@
+# GoReleaser config for cvox-core. Pushing a vX.Y.Z tag runs it in
+# .github/workflows/release.yml. Local dry run:
+#   goreleaser check
+#   goreleaser release --snapshot --clean --skip=publish
+#
+# The cvox plugin downloads the bare binary anonymously from
+#   https://github.com/lmk123/cvox-core/releases/download/v<version>/<asset>
+# so asset names are part of the plugin interface: keep them in sync with
+# cc-plugins (plugins/cvox/).
+
+version: 2
+project_name: cvox-core
+
+builds:
+  - id: cvox-core
+    main: .
+    binary: cvox-core
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+
+archives:
+  # Bare binaries, no archive. Asset name: cvox-core_<version>_<os>_<arch>,
+  # plus .exe on Windows (added by GoReleaser).
+  - formats: [binary]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  use: github
+  sort: asc
+
+release:
+  github:
+    owner: lmk123
+    name: cvox-core
