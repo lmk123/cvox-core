@@ -1,0 +1,124 @@
+// Package notify handles a single Claude Code hook event read from stdin:
+// it decides whether the event deserves a voice alert and speaks it.
+//
+// Everything here fails open: an unreadable payload, a missing field or a TTS
+// error means "stay silent" (or, for the mute rules, "alert as usual"), and
+// never an error the calling hook would report.
+package notify
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/lmk123/cvox-core/internal/options"
+)
+
+// hookInput is the subset of the hook stdin payload cvox-core reads.
+type hookInput struct {
+	HookEventName  string `json:"hook_event_name"`
+	Cwd            string `json:"cwd"`
+	ToolName       string `json:"tool_name"`
+	TranscriptPath string `json:"transcript_path"`
+	PromptID       string `json:"prompt_id"`
+	// BackgroundTasks stays raw and is decoded on its own, so an unexpected
+	// shape can't break decoding of the whole payload.
+	BackgroundTasks json.RawMessage `json:"background_tasks"`
+}
+
+// Event keys: which alert a hook event drives.
+const (
+	keyPermission = "permission"
+	keyStop       = "stop"
+)
+
+// eventKey maps a hook event name to the alert it drives, or "" for events
+// cvox-core ignores.
+func eventKey(hookEventName string) string {
+	switch hookEventName {
+	case "PermissionRequest":
+		return keyPermission
+	case "Stop":
+		return keyStop
+	default:
+		return ""
+	}
+}
+
+// Env is what Run reads from the process.
+type Env struct {
+	// Getenv reads an environment variable (os.Getenv in production).
+	Getenv func(string) string
+	// Cwd is the process working directory, used when the payload has no cwd.
+	Cwd string
+	// StdinIsTTY makes Run a no-op, so running `cvox-core notify` by hand in a
+	// terminal doesn't hang waiting for input.
+	StdinIsTTY bool
+	// Stderr receives the debug log when there is no plugin data directory.
+	Stderr io.Writer
+}
+
+// speakFunc speaks a message. Tests replace it to capture what would be said.
+var speakFunc = func(message string) error { return nil }
+
+// Run handles one hook event read from r. It never returns an error: every
+// failure leaves the event silent.
+func Run(r io.Reader, env Env) {
+	if env.StdinIsTTY {
+		return
+	}
+	opts := options.FromEnv(env.Getenv)
+
+	raw, err := io.ReadAll(r)
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		return
+	}
+	var input hookInput
+	if err := json.Unmarshal(raw, &input); err != nil {
+		// A field with an unexpected type still leaves every other field
+		// decoded; only the rule that needs the bad field loses its input.
+		var typeErr *json.UnmarshalTypeError
+		if !errors.As(err, &typeErr) {
+			return
+		}
+	}
+	if input.HookEventName == "" {
+		return
+	}
+	cwd := input.Cwd
+	if cwd == "" {
+		cwd = env.Cwd
+	}
+
+	key := eventKey(input.HookEventName)
+	enabled, message := alertFor(key, opts)
+	if key == "" || !enabled {
+		return
+	}
+	if message == "" {
+		message = builtinMessage(key)
+	}
+	message = strings.ReplaceAll(message, "{project}", filepath.Base(cwd))
+	_ = speakFunc(message)
+}
+
+// alertFor returns whether the alert for key is on and its custom message
+// ("" for the built-in text).
+func alertFor(key string, opts options.Options) (enabled bool, message string) {
+	switch key {
+	case keyPermission:
+		return opts.PermissionEnabled, opts.PermissionMessage
+	case keyStop:
+		return opts.StopEnabled, opts.StopMessage
+	}
+	return false, ""
+}
+
+func builtinMessage(key string) string {
+	if key == keyPermission {
+		return "Claude Code needs permission, from {project}"
+	}
+	return "Claude Code task completed, from {project}"
+}
