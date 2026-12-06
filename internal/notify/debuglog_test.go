@@ -154,6 +154,21 @@ func TestRunDebugLogSwitchedOffAndSpeakError(t *testing.T) {
 	}
 }
 
+func TestRunDebugLogPanic(t *testing.T) {
+	// A panic is swallowed like any other error and lands in the debug log.
+	h, logPath := debugHarness(t)
+	speakFunc = func(string) error { panic("boom") }
+	h.run(event("Stop", nil))
+
+	lines := logLines(t, logPath)
+	if len(lines) != 2 {
+		t.Fatalf("log lines = %q, want 2", lines)
+	}
+	if !strings.Contains(lines[1], `error="panic: boom"`) {
+		t.Errorf("line 2 = %q, want the panic", lines[1])
+	}
+}
+
 func TestRunDebugOffWritesNothing(t *testing.T) {
 	h := newHarness(t)
 	data := t.TempDir()

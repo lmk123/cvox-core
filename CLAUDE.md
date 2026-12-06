@@ -78,7 +78,7 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 
 1. Stop 输入的 `background_tasks` 里有 `type == "subagent"` 且 `status == "running"` 的条目 —— 会话只是暂停，后台 subagent 结束后会自动唤醒它。后台 shell（`type == "shell"`）和未知类型不算：dev server、watch 进程会一直 running 到会话结束，按它们静音会让之后每次 Stop 都没声音。`background_tasks` 在 `hookInput` 里保持 `json.RawMessage` 单独解码，形状不对只让这条规则失效。原因 `background_tasks`。
 2. 当前会话是 Claude Desktop 开出的子会话，且本轮不是用户亲手发起的。Desktop 子会话的 Stop 输入没有任何标记（无 `agent_id`），只能读 `transcript_path`：
-   - 第一条「真实 user prompt」（`type == "user"`、非 `isMeta`、`message.content` 不含 `tool_result` 块）的 `turnOrigin == "host_synthetic"` 即子会话（正文以 `<system-reminder>` 开头，不可靠，不看正文）。
+   - 第一条「真实 user prompt」（`type == "user"`、非 `isMeta`、`message.content` 不含 `tool_result` 块）的 `turnOrigin == "host_synthetic"` 即子会话（正文以 `<system-reminder>` 开头，不可靠，不看正文）。找到它之前遇到含 `"user"` 但解码失败的行，说明分不清哪条才是第一条，照常提醒。
    - 本轮来源：用 Stop 的 `prompt_id` 匹配条目 `promptId` 得到真实 prompt 的 `turnOrigin`。只有已知自动来源（`host_synthetic`、`task_notification`）静音；`human`、`sdk`（Claude Desktop 里手打的斜杠命令）以及任何未知值都照常提醒。
    - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；没有 `origin` 或 kind 没见过，就当作用户中途打的字，照常提醒（用户插话的条目长什么样未核实，按 fail-open 处理）。
    - 原因 `child_session`。
@@ -119,7 +119,7 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 ### debug 日志（`debuglog.go`）
 
 - 写到 `$CLAUDE_PLUGIN_DATA/debug.log`（目录不存在会创建；没有这个环境变量或写不了就写 stderr），不写进项目目录。
-- 每行：RFC3339 时间、`event=<hook_event_name>`、`tool=<tool_name>`、`cwd=<解析后的 cwd>`，被静音规则拦下的行尾带 `muted=<reason>`（`tool`/`background_tasks`/`child_session`/`session_pending`）。被吞掉的错误记为 `error="..."`。只记这几个已解析字段，不记 `tool_input`、prompt 等内容。
+- 每行：RFC3339 时间、`event=<hook_event_name>`、`tool=<tool_name>`、`cwd=<解析后的 cwd>`，被静音规则拦下的行尾带 `muted=<reason>`（`tool`/`background_tasks`/`child_session`/`session_pending`）。被吞掉的错误（含 `notify.Run` 里 recover 到的 panic）记为 `error="..."`。只记这几个已解析字段，不记 `tool_input`、prompt 等内容。
 - 超过 1 MiB 时改名为 `debug.log.1`（覆盖旧的）再新建。
 
 ## 规范

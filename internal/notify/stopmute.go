@@ -369,7 +369,14 @@ func scanTurn(path, promptID string) turnScan {
 		case bytes.Contains(line, userTypeMarker) &&
 			(!seenFirstPrompt || bytes.Contains(line, promptMarker)):
 			var e transcriptEntry
-			if json.Unmarshal(line, &e) == nil && e.isUserPrompt() {
+			if err := json.Unmarshal(line, &e); err != nil {
+				if !seenFirstPrompt {
+					// This broken line may be the first real prompt; skipping it
+					// would make a later (maybe host_synthetic) prompt look like
+					// the first one. Can't tell: fail open.
+					return turnScan{}
+				}
+			} else if e.isUserPrompt() {
 				if !seenFirstPrompt {
 					seenFirstPrompt = true
 					s.childSession = e.TurnOrigin == "host_synthetic"

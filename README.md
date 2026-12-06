@@ -44,9 +44,10 @@ Options come from the environment variables Claude Code sets for plugin
 | `stop_message` | string | `""` | Custom task-completed text. |
 | `debug` | boolean | `false` | Log every received event (see below). |
 
-- A missing variable uses the default.
+- A missing or empty variable uses the default.
 - Booleans are parsed leniently: `true`/`false`/`1`/`0`, case-insensitive,
   surrounding blanks ignored. Anything else uses the default.
+- Messages are trimmed of surrounding blanks; a blank message counts as empty.
 - Messages support the `{project}` placeholder.
 
 Other environment variables read:
@@ -106,8 +107,8 @@ not writable). Nothing is ever written into the project directory.
 
 Events silenced by a built-in mute rule end with `muted=<reason>`: `tool`,
 `background_tasks`, `child_session` or `session_pending`. Errors that were
-swallowed are logged as `error="…"`. The log rotates to `debug.log.1` past
-1 MiB.
+swallowed (panics included) are logged as `error="…"`. The log rotates to
+`debug.log.1` past 1 MiB.
 
 ### Built-in mute rules
 

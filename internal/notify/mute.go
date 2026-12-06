@@ -5,20 +5,21 @@ import (
 	"strings"
 )
 
+// muteReasonTool is the debug-log reason for a tool on the built-in mute list.
+const muteReasonTool = "tool"
+
 // mutedNotificationTools is the built-in mute list for the notification
 // (PermissionRequest) path. Claude Desktop's Preview tools are auto-approved
 // without ever showing a permission dialog, so a PermissionRequest hook fires
-// (and cvox-core would speak) even though the user is never actually prompted. Mute
-// the whole Preview namespace to kill that spurious sound.
+// (and cvox-core would speak) even though the user is never actually
+// prompted. Mute the whole tool namespace (mcp__Claude_Preview__* and its
+// newer name mcp__Claude_Browser__*) to kill that spurious sound.
 //
 // Patterns: only `*` is special (matches any run of chars, incl. empty). A
 // leading `!` negates (un-mutes). Patterns are evaluated in order; the last one
 // that matches a tool name wins — so add e.g.
-// "!mcp__Claude_Preview__preview_eval" after the wildcard to re-enable the
+// "!mcp__Claude_Browser__preview_eval" after the wildcard to re-enable the
 // sound for a tool that turns out to really prompt.
-// muteReasonTool is the debug-log reason for a tool on the built-in mute list.
-const muteReasonTool = "tool"
-
 var mutedNotificationTools = []string{
 	"mcp__Claude_Preview__*",
 	"!mcp__Claude_Preview__preview_start",

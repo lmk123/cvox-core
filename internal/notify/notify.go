@@ -87,6 +87,13 @@ func Run(r io.Reader, env Env) {
 		stderr:  env.Stderr,
 		now:     time.Now,
 	}
+	// A panic is one more swallowed error: keep it out of the hook, but put it
+	// in the debug log like the others.
+	defer func() {
+		if p := recover(); p != nil {
+			log.errorf("panic: %v", p)
+		}
+	}()
 
 	raw, err := io.ReadAll(r)
 	if err != nil {

@@ -476,6 +476,27 @@ func TestStopMuteReasonFirstPromptMissingOrigin(t *testing.T) {
 	}
 }
 
+func TestStopMuteReasonBrokenFirstPrompt(t *testing.T) {
+	// A "user" line before the first real prompt that doesn't decode may be
+	// that prompt: the later host_synthetic report must not be taken for the
+	// first prompt of a child session. Can't tell, so alert.
+	for name, broken := range map[string]string{
+		"syntax error": `{"type":"user","turnOrigin":"human","promptId":"b1","message":{"content":"hi"`,
+		"type error":   `{"type":"user","isMeta":"no","turnOrigin":"human","promptId":"b1","message":{"content":"hi"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := writeTranscript(t,
+				broken,
+				assistantEntry("on it"),
+				userPrompt("host_synthetic", "b2", "<side-sessions-event>...</side-sessions-event>"),
+			)
+			if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "b2"}); got != "" {
+				t.Errorf("stopMuteReason() = %q, want \"\"", got)
+			}
+		})
+	}
+}
+
 // BenchmarkTurnScan measures worst-case scans of a ~6 MB transcript with no
 // matching prompt, so every line is read: a child session and a main session
 // (which, since the session_pending rule, also scans to the end).
