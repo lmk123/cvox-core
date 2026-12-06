@@ -94,7 +94,16 @@ func Run(r io.Reader, env Env) {
 
 	key := eventKey(input.HookEventName)
 	enabled, message := alertFor(key, opts)
-	if key == "" || !enabled {
+
+	// Built-in mute rules. Evaluated only when they matter (the alert is on,
+	// or debug wants to log the reason), so a silenced alert never reads the
+	// transcript.
+	muteReason := ""
+	if key != "" && (enabled || opts.Debug) {
+		muteReason = muteReasonFor(key, input)
+	}
+
+	if key == "" || !enabled || muteReason != "" {
 		return
 	}
 	if message == "" {
@@ -114,6 +123,22 @@ func alertFor(key string, opts options.Options) (enabled bool, message string) {
 		return opts.StopEnabled, opts.StopMessage
 	}
 	return false, ""
+}
+
+// muteReasonFor returns why the event for key should stay silent under the
+// built-in mute rules, or "" to alert.
+func muteReasonFor(key string, input hookInput) string {
+	switch key {
+	case keyPermission:
+		// Some tools (Claude Desktop's Preview tools) fire PermissionRequest
+		// but are auto-approved without ever prompting the user.
+		if input.ToolName != "" && IsToolMuted(input.ToolName) {
+			return muteReasonTool
+		}
+	case keyStop:
+		return stopMuteReason(input)
+	}
+	return ""
 }
 
 func builtinMessage(key string) string {

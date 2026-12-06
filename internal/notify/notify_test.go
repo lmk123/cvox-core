@@ -131,3 +131,28 @@ func TestRunMistypedFieldKeepsEvent(t *testing.T) {
 	h.run(event("Stop", map[string]any{"prompt_id": 42, "transcript_path": true}))
 	h.wantSpoken("done")
 }
+
+func TestRunMuteRules(t *testing.T) {
+	h := newHarness(t)
+	h.setOption("PERMISSION_MESSAGE", "perm")
+	h.setOption("STOP_MESSAGE", "stop")
+
+	// Auto-approved Preview/Browser tools stay silent; preview_start alerts.
+	h.run(event("PermissionRequest", map[string]any{"tool_name": "mcp__Claude_Browser__navigate"}))
+	h.run(event("PermissionRequest", map[string]any{"tool_name": "mcp__Claude_Preview__preview_start"}))
+	// A running background subagent will wake the session: silent.
+	h.run(event("Stop", map[string]any{"background_tasks": []any{
+		map[string]any{"type": "subagent", "status": "running"},
+	}}))
+	// A Desktop child session's automated turn: silent.
+	child := writeTranscript(t,
+		userPrompt("host_synthetic", "c1", childBrief),
+		userPrompt("task_notification", "c2", "<task-notification/>"),
+	)
+	h.run(event("Stop", map[string]any{"transcript_path": child, "prompt_id": "c2"}))
+	// The child's first turn answers its own brief: also automated, silent.
+	h.run(event("Stop", map[string]any{"transcript_path": child, "prompt_id": "c1"}))
+	// An unknown prompt id fails open.
+	h.run(event("Stop", map[string]any{"transcript_path": child, "prompt_id": "missing"}))
+	h.wantSpoken("perm", "stop")
+}
