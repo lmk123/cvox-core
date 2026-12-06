@@ -1,0 +1,128 @@
+# CLAUDE.md
+
+此文件为 Claude Code 在此代码库中工作时提供指导。
+
+## 项目
+
+cvox-core 是 Claude Code 语音提醒插件 cvox 的运行时（Go 单二进制）。插件本身在 cc-plugins 仓库的 `plugins/cvox/`，它的 hook 调用本项目编译出的二进制。本项目只负责：读 hook 事件 → 判断要不要提醒 → 语音播报。不做桌面通知、不安装 hook、不读写 Claude 的 settings。
+
+## 构建与测试
+
+```bash
+go test ./...
+go build -o cvox-core .
+echo '{"hook_event_name":"Stop","cwd":"'"$PWD"'"}' | ./cvox-core notify
+goreleaser check
+goreleaser release --snapshot --clean --skip=publish   # 产物在 dist/
+```
+
+## 源码结构
+
+- `main.go` — 子命令分发：`notify`、`--version`。`notify` 用 `recover` 兜底，永远 `os.Exit(0)`。
+- `internal/options/` — 从 `CLAUDE_PLUGIN_OPTION_<KEY>` 读插件选项，布尔值宽松解析。
+- `internal/notify/`
+  - `notify.go` — `Run`：读 stdin、解码、事件映射、静音判断、debug 日志、拼消息、播报。
+  - `mute.go` — PermissionRequest 内置静音名单。
+  - `stopmute.go` — Stop 内置静音规则（`stopMuteReason`、`scanTurn`）。
+  - `tts.go` — TTS 命令构建与执行。
+  - `debuglog.go` — debug 日志。
+- `internal/locale/` — 内置文案 `Locales`、`ResolveLanguage`、`DetectLanguage`、`Resolve`（auto 探测 + 缓存）。
+- `internal/project/` — `{project}` 取值：`.cvox.yml` → git 主仓库目录名 → 目录名。
+
+## 和插件的接口约定（两个仓库共用，改动必须两边同步）
+
+- 二进制名 `cvox-core`（Windows 为 `cvox-core.exe`）。子命令：`notify`（从 stdin 读 hook JSON）、`--version`。
+- `notify` 永远以退出码 0 结束，所有错误 fail-open（不响，debug 开启时写日志），不能让 hook 报错。stdin 是终端时直接返回。
+- 选项来自环境变量 `CLAUDE_PLUGIN_OPTION_<KEY>`（userConfig 的 key 转大写）：
+
+  | key | 类型 | 默认值 |
+  | --- | --- | --- |
+  | `language` | string | `"auto"`（auto = 探测系统语言；否则按 en / zh-cn / ja / ko 归一化，不支持的回退 en） |
+  | `permission_enabled` | boolean | `true` |
+  | `permission_message` | string | `""`（空 = 用 language 对应的内置文案） |
+  | `stop_enabled` | boolean | `true` |
+  | `stop_message` | string | `""` |
+  | `debug` | boolean | `false` |
+
+  环境变量缺失（或为空）时用默认值。布尔值宽松解析（`true`/`false`/`1`/`0`，大小写不敏感，忽略首尾空白），解析不了用默认值。userConfig 的布尔值写进环境变量的具体格式文档没说，由插件那边实测。消息首尾空白会被去掉，只剩空白等同于空。
+- 消息支持 `{project}` 占位符。
+- 其他环境变量：`CLAUDE_PLUGIN_DATA`（缓存和日志目录，可能没有）、`CLAUDE_PROJECT_DIR`（项目根目录，可能没有）。
+- 项目级配置：可选的项目根 `.cvox.yml`，只有一个字段 `project`：
+
+  ```yaml
+  # cvox: the project name spoken in Claude Code voice notifications.
+  project: <名字>
+  ```
+
+- Release：推 `vX.Y.Z` tag 后 GitHub Release 里发裸二进制（不打包）和 sha256 的 `checksums.txt`。产物名 `cvox-core_<版本号不带v>_<os>_<arch>`，Windows 加 `.exe`，os 取 darwin/linux/windows，arch 取 amd64/arm64。下载地址 `https://github.com/lmk123/cvox-core/releases/download/v<版本>/<产物名>`。改 `.goreleaser.yaml` 的 `name_template` 就是改接口。
+
+## 关键设计结论
+
+### 事件与开关
+
+- `PermissionRequest` → 权限提醒，`Stop` → 任务完成提醒，其他事件忽略。只挂 PermissionRequest 而不挂 Notification：CLI 和 Desktop 的权限框都触发 PermissionRequest，CLI 额外触发 Notification（`permission_prompt`），两个都挂会在 CLI 里双响。
+- 子 agent（Agent 工具）结束只触发 `SubagentStop`，不触发 `Stop`，无需处理。
+- 解码 stdin 时容忍 `json.UnmarshalTypeError`（Go 仍会填好其他字段），某个字段类型不对只让用到它的规则失效，不丢掉整个事件；语法错误（如截断的 JSON）则整个事件不响。
+- 判断顺序：静音规则只在对应提醒开启或 debug 开启时评估（关闭的 Stop 提醒不读 transcript）；debug 日志记录所有收到的事件（含被忽略、被关闭、被静音的）；只有真要播报时才解析语言和项目名（自定义消息不含 `{project}` 时不找项目名，有自定义消息时不探测语言）。
+
+### PermissionRequest 内置静音名单（`mute.go`）
+
+- `PermissionRequest` 在工具进入权限流程时触发，早于对话框出现。Claude Desktop 的 Preview 工具会被自动批准、从不显示对话框，但 hook 仍然触发。hook 输入没有字段能区分「真实确认 vs 自动批准」（只有 `tool_name`/`tool_input`/`permission_suggestions`，且 `permission_suggestions` 是否存在与对话框是否出现不相关，甚至相反），所以只能按 `tool_name` 匹配名单静音。
+- 语法：单数组，仅 `*` 通配，`!` 前缀否定，后匹配项胜出（镜像 Claude Code 权限规则）。
+- 当前覆盖 `mcp__Claude_Preview__*` 和 `mcp__Claude_Browser__*`（同一套工具在新旧 MCP server 名下的两个命名空间），各自否定 `preview_start`（它确实会弹确认框）。如果发现别的 Preview 工具也弹框，加 `"!mcp__Claude_Browser__preview_xxx"`。
+- 内置、不暴露配置。debug 日志原因 `muted=tool`。
+
+### Stop 内置静音（`stopmute.go`）
+
+Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
+
+1. Stop 输入的 `background_tasks` 里有 `type == "subagent"` 且 `status == "running"` 的条目 —— 会话只是暂停，后台 subagent 结束后会自动唤醒它。后台 shell（`type == "shell"`）和未知类型不算：dev server、watch 进程会一直 running 到会话结束，按它们静音会让之后每次 Stop 都没声音。`background_tasks` 在 `hookInput` 里保持 `json.RawMessage` 单独解码，形状不对只让这条规则失效。原因 `background_tasks`。
+2. 当前会话是 Claude Desktop 开出的子会话，且本轮不是用户亲手发起的。Desktop 子会话的 Stop 输入没有任何标记（无 `agent_id`），只能读 `transcript_path`：
+   - 第一条「真实 user prompt」（`type == "user"`、非 `isMeta`、`message.content` 不含 `tool_result` 块）的 `turnOrigin == "host_synthetic"` 即子会话（正文以 `<system-reminder>` 开头，不可靠，不看正文）。
+   - 本轮来源：用 Stop 的 `prompt_id` 匹配条目 `promptId` 得到真实 prompt 的 `turnOrigin`。只有已知自动来源（`host_synthetic`、`task_notification`）静音；`human`、`sdk`（Claude Desktop 里手打的斜杠命令）以及任何未知值都照常提醒。
+   - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；没有 `origin` 或 kind 没见过，就当作用户中途打的字，照常提醒（用户插话的条目长什么样未核实，按 fail-open 处理）。
+   - 原因 `child_session`。
+3. 任何会话（主会话也算）里，本轮来源是已知自动来源、中途没插入用户消息（判定同第 2 条），并且本轮成功开出了一个会回头唤醒自己的 Desktop 会话：
+   - 本轮有 `type == "assistant"` 条目里的 `tool_use`，`name` 是 `start_session` 或以 `__start_session` 结尾（`restart_session` 不算），`input.wake_when_done == true`。只认 `assistant` 条目：`api-request-blob` 条目也会重复带 tool_use 块。
+   - 只认本项目里的本地启动：`input.target` 缺失或是 `"local"`，且没有 `cwd`/`host`/`preset`。云端会话不会回头唤醒；新会话的目录从没在 Claude Desktop 打开过时应用也不唤醒父会话，开到别的目录、SSH 主机或已保存环境的会话可能就是这样，判断不了，照常提醒；没见过的 `target` 值同样照常提醒。
+   - 按 `tool_use_id` 配对的 `tool_result`（`type == "user"` 条目里）不是 `is_error`，且文本（字符串，或数组里第一个 `text` 块）以 `Started session` 开头。
+   - 典型场景：主会话被上一轮子会话的回报唤醒（`host_synthetic`），开出下一轮后停下，下一轮结束还会唤醒它。原因 `session_pending`；子会话同时满足第 2、3 条时报 `child_session`。
+   - 照常提醒：没开新会话的总结轮、转告子会话提问的轮、应用拒绝开会话改为提卡片的轮（结果不是 `Started session`）、`wake_when_done` 缺失或不是布尔 `true`、云端/别的目录/SSH/已保存环境、结果报错、有 tool_use 没 tool_result（被中断）、用户亲手发起（`human`/`sdk`）的轮。
+
+- 主会话被 task-notification / 子会话消息唤醒后停下的那一轮照常提醒（主会话首条 prompt 是 `human`，不适用第 2 条），除非满足第 3 条。
+- **全部 fail-open**：`turnOrigin` 是未文档化的内部字段，transcript 读不到、字段缺失、JSON 坏、找不到对应条目、`turnOrigin` 是没见过的值，都照常提醒。宁可多响，不可漏响。
+- **性能**：`bufio.Reader.ReadBytes` 流式读（不用 `bufio.Scanner`，含图片的超长行会超出 token 上限）；第 2、3 条共用 `scanTurn` 一次扫描；不含 `"user"` 字节的行在匹配前不做 JSON 解码；首条真实 prompt 之后、匹配到 `prompt_id` 之前只解码含该 prompt_id 的行；本轮 prompt 不是已知自动来源就立即返回；匹配后读完文件尾（Stop 属于最新一轮），只解码含 `"queued_command"`、`start_session` 字节的行和含待配对 `tool_use_id` 的行。约 6 MB transcript 最坏情况约 2 ms（`BenchmarkTurnScan`）。
+- 未核实：Desktop 本地子会话运行时是否出现在父会话的 `background_tasks` 里。
+- 未核实：以 fork 方式开出的子会话，transcript 是否复制父会话历史。如果会，第一条真实 prompt 是父会话的 `human`，子会话会被当成主会话照常提醒（只是多响）。
+- 已知缺口（第 3 条）：Claude Desktop 在连续很多次子会话回报都没有用户消息后不再自动唤醒会话。若这正好发生在一次被 `session_pending` 静音的 Stop 之后，整条链停下时不会有任何提醒。上限值在 transcript 里看不到，无法据此判断，不处理。
+
+### TTS（`tts.go`）
+
+- macOS `say` / Linux `espeak` / Windows SAPI（PowerShell `System.Speech`）。
+- Windows 的消息通过环境变量 `CVOX_MSG` 传入脚本：PowerShell 的 `-Command` 不会把后续参数绑定到 `$args`，而且这样消息不经过 PowerShell 解析。
+- `say`/`espeak` 在消息前加 `--`，防止以 `-` 开头的自定义消息被当成选项。
+- 单次播报 30 秒超时；同步等待播报结束。
+
+### 语言（`internal/locale`）
+
+- `ResolveLanguage` 归一化：小写、`_`→`-`、去掉 `.UTF-8`/`@xxx` 后缀，先精确匹配再按主语言匹配，所有中文变体 → `zh-cn`，不支持的回退 `en`。
+- `DetectLanguage`：macOS 读 `defaults read -g AppleLanguages` 取第一个受支持项，Windows 读 `(Get-UICulture).Name`，都失败时按 `LC_ALL` → `LC_MESSAGES` → `LANG` 取第一个已设置的值（跳过 `C`/`POSIX`；第一个已设置的值即生效 locale，不支持也不再往后找）。先看系统 UI 语言，因为 Claude Desktop 这类 GUI 应用常常没有 `LANG`，终端的 `LANG` 也可能与系统语言无关。
+- `auto` 的探测结果缓存在 `$CLAUDE_PLUGIN_DATA/detected-language`，24 小时过期（按 mtime），原子写入（临时文件 + rename）。没有 `CLAUDE_PLUGIN_DATA` 就每次探测；缓存内容不是受支持的语言代码就重新探测。
+
+### 项目名（`internal/project`）
+
+- 取值顺序：`.cvox.yml` 的 `project` → 从 git 推断的主仓库目录名 → 目录名。不能直接用 cwd 的目录名，否则 Desktop worktree（目录名形如 `frosty-burnell-ed71e8`）会念错。
+- 候选目录依次是 `CLAUDE_PROJECT_DIR`、stdin 的 `cwd`（缺失时用进程 cwd），去空去重；三个来源各自按这个顺序找，所以最后的回退是 `CLAUDE_PROJECT_DIR` 的目录名（没有才用 cwd 的）。
+- `.cvox.yml` 用 `gopkg.in/yaml.v3` 解析，只读 `project`（首尾空白去掉），其他字段忽略；文件不存在、解析失败或 `project` 为空都静默回退。
+- git 推断纯读文件，不起子进程：从目录往上找最近的 `.git`。`.git` 是目录 → 所在目录就是主仓库；`.git` 是文件 → 读 `gitdir:`（相对路径按 `.git` 文件所在目录解析），再读 gitdir 下的 `commondir`（相对路径按 gitdir 解析）得到主仓库的 git 目录：名为 `.git` 取其父目录名，裸仓库 `<name>.git` 取 `<name>`，其他隐藏目录（如 `.bare`）取父目录名。没有 `commondir`（submodule、`--separate-git-dir`）说明这个检出本身就是主检出，取它自己的目录名。`.git` 文件读不了或格式不对 → 回退到目录名。
+
+### debug 日志（`debuglog.go`）
+
+- 写到 `$CLAUDE_PLUGIN_DATA/debug.log`（目录不存在会创建；没有这个环境变量或写不了就写 stderr），不写进项目目录。
+- 每行：RFC3339 时间、`event=<hook_event_name>`、`tool=<tool_name>`、`cwd=<解析后的 cwd>`，被静音规则拦下的行尾带 `muted=<reason>`（`tool`/`background_tasks`/`child_session`/`session_pending`）。被吞掉的错误记为 `error="..."`。只记这几个已解析字段，不记 `tool_input`、prompt 等内容。
+- 超过 1 MiB 时改名为 `debug.log.1`（覆盖旧的）再新建。
+
+## 规范
+
+- 用户可见内容（CLI 输出、README.md）用英文；CLAUDE.md 用中文。
+- 修改代码后确认 CLAUDE.md 和 README.md 是否需要更新；改接口约定要同步 cc-plugins 的 `plugins/cvox/`。
