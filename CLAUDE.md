@@ -85,12 +85,12 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
    - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；用户中途打的字实测为 `origin.kind == "human"`，照常提醒；没有 `origin` 或 kind 没见过也当作用户插话，照常提醒（fail-open）。
    - 原因 `child_session`。
 3. 任何会话（主会话也算）里，本轮来源是已知自动来源、中途没插入用户消息（判定同第 2 条），并且本轮成功开出了一个会回头唤醒自己的 Desktop 会话：
-   - 本轮有 `type == "assistant"` 条目里的 `tool_use`，`name` 是 `start_session` 或以 `__start_session` 结尾（`restart_session` 不算）。只认 `assistant` 条目：`api-request-blob` 条目也会重复带 tool_use 块。
-   - 不看 `input.wake_when_done`：start_session 工具说明写明本地会话结束一轮后，应用不论是否设置它都会唤醒父会话（设为 `true` 只额外覆盖 brief 没发出去的情况，结果是 `Started session` 时不会发生）。
+   - 本轮有 `type == "assistant"` 条目里的 `tool_use`，`name` 是 `start_session` 或以 `__start_session` 结尾（`restart_session` 不算），`input.wake_when_done == true`。只认 `assistant` 条目：`api-request-blob` 条目也会重复带 tool_use 块。
+   - 为什么要求 `wake_when_done == true`：start_session 工具说明写的是本地会话结束一轮后，应用不论是否设置它都会唤醒父会话，但本机真实 transcript 里成功的 start_session 全都带了 `wake_when_done: true`，没有不带也会唤醒的实例。不要求它会扩大静音范围，不符合「宁可多响」，所以不带的启动照常提醒。
    - 只认本项目里的本地启动：`input.target` 缺失或是 `"local"`，且没有 `cwd`/`host`/`preset`。云端会话不会回头唤醒；新会话的目录从没在 Claude Desktop 打开过时应用也不唤醒父会话，开到别的目录、SSH 主机或已保存环境的会话可能就是这样，判断不了，照常提醒；没见过的 `target` 值同样照常提醒。
    - 按 `tool_use_id` 配对的 `tool_result`（`type == "user"` 条目里）不是 `is_error`，且文本（字符串，或数组里第一个 `text` 块）以 `Started session` 开头。
    - 典型场景：主会话被上一轮子会话的回报唤醒（`host_synthetic`），开出下一轮后停下，下一轮结束还会唤醒它。原因 `session_pending`；子会话同时满足第 2、3 条时报 `child_session`。
-   - 照常提醒：没开新会话的总结轮、转告子会话提问的轮、应用拒绝开会话改为提卡片的轮（结果不是 `Started session`）、`input` 解码失败、云端/别的目录/SSH/已保存环境、结果报错、有 tool_use 没 tool_result（被中断）、用户亲手发起（`human`/`sdk`）的轮。
+   - 照常提醒：没开新会话的总结轮、转告子会话提问的轮、应用拒绝开会话改为提卡片的轮（结果不是 `Started session`）、`wake_when_done` 缺失或不是布尔 `true`、`input` 解码失败、云端/别的目录/SSH/已保存环境、结果报错、有 tool_use 没 tool_result（被中断）、用户亲手发起（`human`/`sdk`）的轮。
 
 - 主会话被 task-notification / 子会话消息唤醒后停下的那一轮照常提醒（主会话首条 prompt 是 `human`，不适用第 2 条），除非满足第 3 条。
 - **全部 fail-open**：`turnOrigin` 是未文档化的内部字段，transcript 读不到、字段缺失、JSON 坏、找不到对应条目、`turnOrigin` 是没见过的值，都照常提醒。宁可多响，不可漏响。

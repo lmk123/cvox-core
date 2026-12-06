@@ -33,15 +33,15 @@ import (
 //     not from a known automated source) alerts too.
 //  3. In any session, a turn from a known automated origin (with no user
 //     message mid-turn, as in 2) that successfully started a local Claude
-//     Desktop session in this project: the app wakes this session when the
-//     new one's turn ends, so the user isn't needed yet. Per the start_session
-//     tool's own description it does so whether or not wake_when_done is set
-//     (true only adds the case of a brief that never got sent, which a
-//     "Started session" result rules out), so the flag isn't looked at. This
-//     is a parent session driving a chain of child sessions (e.g. one review
-//     round after another): each report wakes it, it starts the next round
-//     and stops. The turn that only summarizes, relays a question or proposes
-//     a session card started no waking session, so it alerts.
+//     Desktop session in this project with wake_when_done: the new session will
+//     wake this one when its turn ends, so the user isn't needed yet. The
+//     start_session tool's description says the app wakes the parent whether
+//     or not wake_when_done is set, but every start seen in real transcripts
+//     set it, so a start without it isn't known to wake anyone and alerts.
+//     This is a parent session driving a chain of child sessions (e.g. one
+//     review round after another): each report wakes it, it starts the next
+//     round and stops. The turn that only summarizes, relays a question or
+//     proposes a session card started no waking session, so it alerts.
 //
 // turnOrigin is an undocumented internal field, so every rule fails open: an
 // unreadable transcript, a missing field, broken JSON or no matching entry all
@@ -213,15 +213,15 @@ func isStartSessionTool(name string) bool {
 }
 
 // wakingStartSessionIDs returns the tool_use ids of the start_session calls in
-// an assistant line whose new session will wake this one when its turn ends.
-// wake_when_done doesn't matter (see rule 3). Only "assistant" entries count:
-// other entry types (such as api-request-blob) repeat tool_use blocks. Only a
-// plain local start in this project counts: target absent or "local", and no
-// cwd, host or preset. A cloud session never wakes the one that started it,
-// and the app doesn't wake it either for a session whose folder was never
-// opened in Claude Desktop, which a start in another folder, on an SSH host or
-// from a saved environment may be. cvox-core can't tell, so those starts fail
-// open.
+// an assistant line that asked to be woken when the new session's turn ends
+// (input.wake_when_done == true; absent or not a boolean true fails open, see
+// rule 3). Only "assistant" entries count: other entry types (such as
+// api-request-blob) repeat tool_use blocks. Only a plain local start in this
+// project counts: target absent or "local", and no cwd, host or preset. A
+// cloud session never wakes the one that started it, and the app doesn't wake
+// it either for a session whose folder was never opened in Claude Desktop,
+// which a start in another folder, on an SSH host or from a saved environment
+// may be. cvox-core can't tell, so those starts fail open.
 func wakingStartSessionIDs(line []byte) [][]byte {
 	var e struct {
 		Type    string `json:"type"`
@@ -243,12 +243,13 @@ func wakingStartSessionIDs(line []byte) [][]byte {
 			continue
 		}
 		var in struct {
-			Target string `json:"target"`
-			Cwd    string `json:"cwd"`
-			Host   string `json:"host"`
-			Preset string `json:"preset"`
+			WakeWhenDone bool   `json:"wake_when_done"`
+			Target       string `json:"target"`
+			Cwd          string `json:"cwd"`
+			Host         string `json:"host"`
+			Preset       string `json:"preset"`
 		}
-		if json.Unmarshal(b.Input, &in) != nil {
+		if json.Unmarshal(b.Input, &in) != nil || !in.WakeWhenDone {
 			continue
 		}
 		localHere := (in.Target == "" || in.Target == "local") &&
@@ -340,7 +341,8 @@ type turnScan struct {
 	// may have typed mid-turn (isUserQueuedMessage).
 	automatedTurn bool
 	// startedWakingSession: the turn successfully started a local session in
-	// this project, which will wake this session when its turn ends.
+	// this project with wake_when_done, which will wake this session when its
+	// turn ends.
 	startedWakingSession bool
 }
 

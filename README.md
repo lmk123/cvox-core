@@ -126,8 +126,8 @@ These are not configurable.
 - **Stop** only alerts when the session is really waiting for the user. It
   stays silent when a background subagent is still running, when a Claude
   Desktop child session finishes a turn it didn't get from the user, and when
-  an automated turn just started a local session that will wake this one when
-  it's done. Every rule fails open: anything unexpected means "alert". The
+  an automated turn just started a local session that asked to wake this one
+  when it's done. Every rule fails open: anything unexpected means "alert". The
   transcript is read (in one streaming pass) only when the Stop alert or
   debug is on.
 
