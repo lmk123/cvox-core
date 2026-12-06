@@ -62,8 +62,9 @@ func assistantEntry(text string) string {
 	return string(b)
 }
 
-// queuedCommand is a message injected into a running turn. origin nil means no
-// origin field, as a message the user typed mid-turn may look.
+// queuedCommand is a message injected into a running turn. A message the user
+// typed mid-turn carries origin {"kind":"human"} in real transcripts; origin
+// nil leaves the field out, a shape not seen yet that must alert too.
 func queuedCommand(origin map[string]any, prompt string) string {
 	a := map[string]any{"type": "queued_command", "prompt": prompt, "commandMode": "prompt"}
 	if origin != nil {
@@ -200,7 +201,8 @@ func TestStopMuteReason(t *testing.T) {
 	)
 
 	// Messages injected mid-turn. Automated ones keep the turn muted; one the
-	// user may have typed (no origin, or an unknown kind) makes it alert.
+	// user typed ("human") or may have typed (no origin, or an unknown kind)
+	// makes it alert.
 	automatedQueued := writeTranscript(t,
 		userPrompt("host_synthetic", "q1", childBrief),
 		queuedCommand(nil, "typed during an earlier turn"),
@@ -212,8 +214,12 @@ func TestStopMuteReason(t *testing.T) {
 	userQueued := writeTranscript(t,
 		userPrompt("host_synthetic", "u1", childBrief),
 		queuedCommand(map[string]any{"kind": "task-notification"}, "<task-notification/>"),
-		queuedCommand(nil, "also fix Y"),
+		queuedCommand(map[string]any{"kind": "human"}, "also fix Y"),
 		assistantEntry("done"),
+	)
+	noOriginQueued := writeTranscript(t,
+		userPrompt("host_synthetic", "o1", childBrief),
+		queuedCommand(nil, "?"),
 	)
 	unknownQueued := writeTranscript(t,
 		userPrompt("host_synthetic", "k1", childBrief),
@@ -251,6 +257,7 @@ func TestStopMuteReason(t *testing.T) {
 
 		{"automated mid-turn messages stay muted", hookInput{TranscriptPath: automatedQueued, PromptID: "q2"}, muteReasonChildSession},
 		{"user mid-turn message alerts", hookInput{TranscriptPath: userQueued, PromptID: "u1"}, ""},
+		{"mid-turn message without origin alerts", hookInput{TranscriptPath: noOriginQueued, PromptID: "o1"}, ""},
 		{"unknown mid-turn origin alerts", hookInput{TranscriptPath: unknownQueued, PromptID: "k1"}, ""},
 		{"queued_command text in a prompt is ignored", hookInput{TranscriptPath: mentionQueued, PromptID: "n3"}, muteReasonChildSession},
 
@@ -413,7 +420,7 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 		}, ""},
 		{"user typed mid-turn", []string{
 			woken,
-			queuedCommand(nil, "wait, stop after this round"),
+			queuedCommand(map[string]any{"kind": "human"}, "wait, stop after this round"),
 			startSessionUse("toolu_w1", true),
 			toolResultFor("w1", "toolu_w1", startedText, false),
 		}, ""},

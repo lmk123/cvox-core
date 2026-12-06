@@ -80,7 +80,7 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 2. 当前会话是 Claude Desktop 开出的子会话，且本轮不是用户亲手发起的。Desktop 子会话的 Stop 输入没有任何标记（无 `agent_id`），只能读 `transcript_path`：
    - 第一条「真实 user prompt」（`type == "user"`、非 `isMeta`、`message.content` 不含 `tool_result` 块）的 `turnOrigin == "host_synthetic"` 即子会话（正文以 `<system-reminder>` 开头，不可靠，不看正文）。找到它之前遇到含 `"user"` 但解码失败的行，说明分不清哪条才是第一条，照常提醒。
    - 本轮来源：用 Stop 的 `prompt_id` 匹配条目 `promptId` 得到真实 prompt 的 `turnOrigin`。只有已知自动来源（`host_synthetic`、`task_notification`）静音；`human`、`sdk`（Claude Desktop 里手打的斜杠命令）以及任何未知值都照常提醒。
-   - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；没有 `origin` 或 kind 没见过，就当作用户中途打的字，照常提醒（用户插话的条目长什么样未核实，按 fail-open 处理）。
+   - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；用户中途打的字实测为 `origin.kind == "human"`，照常提醒；没有 `origin` 或 kind 没见过也当作用户插话，照常提醒（fail-open）。
    - 原因 `child_session`。
 3. 任何会话（主会话也算）里，本轮来源是已知自动来源、中途没插入用户消息（判定同第 2 条），并且本轮成功开出了一个会回头唤醒自己的 Desktop 会话：
    - 本轮有 `type == "assistant"` 条目里的 `tool_use`，`name` 是 `start_session` 或以 `__start_session` 结尾（`restart_session` 不算），`input.wake_when_done == true`。只认 `assistant` 条目：`api-request-blob` 条目也会重复带 tool_use 块。

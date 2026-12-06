@@ -160,8 +160,9 @@ var queuedCommandMarker = []byte(`"queued_command"`)
 // automatedQueuedOrigins are the origin.kind values of messages injected into a
 // running turn (queued_command attachments) that the user didn't send: a
 // background task's notification and a subagent's message. A message the user
-// types while the turn runs lands as a queued_command too; it has no origin or
-// one not listed here, and it means the user is waiting on this turn.
+// types while the turn runs lands as a queued_command too, with origin kind
+// "human"; it means the user is waiting on this turn. A missing origin or a
+// kind not listed here is taken for one as well.
 var automatedQueuedOrigins = map[string]bool{
 	"task-notification": true,
 	"peer":              true,
