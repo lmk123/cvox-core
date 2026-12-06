@@ -1,0 +1,8 @@
+.DS_Store
+/.idea
+/.vscode
+
+# Go build output
+/dist
+/cvox-core
+/cvox-core.exe
