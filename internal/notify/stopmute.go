@@ -24,9 +24,11 @@ import (
 //     transcript is the only source: the first real user prompt of a child
 //     session has `"turnOrigin":"host_synthetic"`, and the turn's own origin is
 //     found by matching the Stop payload's prompt_id against the entries'
-//     promptId. Only turns from a known automated origin (host_synthetic,
-//     task_notification) are muted; "human", "sdk" (slash commands typed in
-//     Claude Desktop) and any unknown origin alert. A turn that took in a
+//     promptId. Claude Desktop can reuse a prompt id for later turns, so
+//     every real prompt carrying it counts. Only turns from a known automated
+//     origin (host_synthetic, task_notification) are muted; "human", "sdk"
+//     (slash commands typed in Claude Desktop) and any unknown origin alert,
+//     and so does a prompt id shared with any such prompt. A turn that took in a
 //     message the user may have typed mid-turn (a queued_command attachment
 //     not from a known automated source) alerts too.
 //  3. In any session, a turn from a known automated origin (with no user
@@ -148,6 +150,9 @@ func (e *transcriptEntry) isUserPrompt() bool {
 }
 
 var userTypeMarker = []byte(`"user"`)
+
+// toolUseIDMarker is in every tool_result line, which is never a prompt.
+var toolUseIDMarker = []byte(`"tool_use_id"`)
 
 // automatedTurnOrigins are the turnOrigin values of turns the user didn't start:
 // a host-injected event (a child session's brief, a side-session report) and a
@@ -342,9 +347,12 @@ type turnScan struct {
 // scanTurn streams the transcript once for every transcript-based Stop rule.
 // It notes whether the first real user prompt is host_synthetic, scans on to
 // the prompt matching promptID, and then reads the rest of that turn, which is
-// the tail of the file since Stop belongs to the latest turn. Before the match
-// only lines holding the prompt id are decoded; after it, only lines holding a
-// queued_command, a start_session call or the result of a pending one.
+// the tail of the file since Stop belongs to the latest turn. A prompt id can
+// start several turns: every real prompt carrying it must be automated, and
+// rule 3 only counts what follows the last one. Before the match only lines
+// holding the prompt id are decoded; after it, only lines holding a
+// queued_command, a start_session call, the result of a pending one, or the
+// prompt id outside a tool_result.
 func scanTurn(path, promptID string) turnScan {
 	f, err := os.Open(path)
 	if err != nil {
@@ -367,6 +375,27 @@ func scanTurn(path, promptID string) turnScan {
 		case matched:
 			if bytes.Contains(line, queuedCommandMarker) && isUserQueuedMessage(line) {
 				return turnScan{}
+			}
+			// Claude Desktop can reuse a prompt id for later turns (a prompt
+			// sent without going through its queue keeps the previous id), and
+			// the Stop belongs to the last of them. A later prompt with this id
+			// must come from a known automated origin too, and only what
+			// follows it counts for rule 3. tool_result lines carry the id as
+			// well but are never prompts, so they skip the decode.
+			if bytes.Contains(line, promptMarker) && bytes.Contains(line, userTypeMarker) &&
+				!bytes.Contains(line, toolUseIDMarker) {
+				var e transcriptEntry
+				if json.Unmarshal(line, &e) != nil {
+					return turnScan{} // may be a later prompt: can't tell, fail open
+				}
+				if e.PromptID == promptID && e.isUserPrompt() {
+					if !automatedTurnOrigins[e.TurnOrigin] {
+						return turnScan{}
+					}
+					pending = nil
+					s.startedWakingSession = false
+					break
+				}
 			}
 			if s.startedWakingSession {
 				break // only a user message mid-turn can still change the answer

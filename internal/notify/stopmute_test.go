@@ -233,6 +233,28 @@ func TestStopMuteReason(t *testing.T) {
 		toolResult("n3"),
 	)
 
+	// Claude Desktop can reuse a prompt id for later turns (seen in real
+	// transcripts), and the Stop belongs to the last of them.
+	reusedByUser := writeTranscript(t,
+		userPrompt("host_synthetic", "r1", childBrief),
+		toolResult("r1"),
+		assistantEntry("done with the brief"),
+		userPrompt("human", "r1", "now also do Y"),
+		toolResult("r1"),
+		assistantEntry("did Y"),
+	)
+	reusedAutomated := writeTranscript(t,
+		userPrompt("host_synthetic", "a1", childBrief),
+		metaEntry("", "a1"),
+		toolResult("a1"),
+		userPrompt("task_notification", "a1", "<task-notification/>"),
+		assistantEntry("noted"),
+	)
+	brokenAfterMatch := writeTranscript(t,
+		userPrompt("host_synthetic", "s1", childBrief),
+		`{"type":"user","promptId":"s1","message":{"content":"cut`,
+	)
+
 	running := json.RawMessage(`[{"id":"a","type":"subagent","status":"running"}]`)
 
 	cases := []struct {
@@ -260,6 +282,10 @@ func TestStopMuteReason(t *testing.T) {
 		{"mid-turn message without origin alerts", hookInput{TranscriptPath: noOriginQueued, PromptID: "o1"}, ""},
 		{"unknown mid-turn origin alerts", hookInput{TranscriptPath: unknownQueued, PromptID: "k1"}, ""},
 		{"queued_command text in a prompt is ignored", hookInput{TranscriptPath: mentionQueued, PromptID: "n3"}, muteReasonChildSession},
+
+		{"prompt id reused by a later user turn alerts", hookInput{TranscriptPath: reusedByUser, PromptID: "r1"}, ""},
+		{"prompt id reused by automated turns stays muted", hookInput{TranscriptPath: reusedAutomated, PromptID: "a1"}, muteReasonChildSession},
+		{"broken line with the prompt id after the match alerts", hookInput{TranscriptPath: brokenAfterMatch, PromptID: "s1"}, ""},
 
 		// Fail open.
 		{"turnOrigin missing on matching prompt", hookInput{TranscriptPath: childSession, PromptID: "c5"}, ""},
@@ -451,6 +477,30 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 			startSessionUse("toolu_w1", true),
 			toolResultFor("w1", "toolu_w1", startedText, false),
 		}, ""},
+
+		// A prompt id reused by later turns: only what follows the last
+		// prompt carrying it counts.
+		{"start in an earlier turn with the same prompt id", []string{
+			woken,
+			startSessionUse("toolu_w1", true),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+			userPromptBlocks("host_synthetic", "w1", `<system-reminder>The session "Round 2" you started ended its turn.</system-reminder>`),
+			assistantEntry("All rounds done. Merge the PR?"),
+		}, ""},
+		{"user turn reusing the prompt id after a start", []string{
+			woken,
+			startSessionUse("toolu_w1", true),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+			userPrompt("human", "w1", "thanks, now merge it"),
+			assistantEntry("Merged."),
+		}, ""},
+		{"start after a reused automated prompt", []string{
+			woken,
+			assistantEntry("Round 1 done."),
+			userPrompt("task_notification", "w1", "<task-notification/>"),
+			startSessionUse("toolu_w1", true),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+		}, muteReasonSessionPending},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

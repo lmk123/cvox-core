@@ -81,6 +81,7 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 2. 当前会话是 Claude Desktop 开出的子会话，且本轮不是用户亲手发起的。Desktop 子会话的 Stop 输入没有任何标记（无 `agent_id`），只能读 `transcript_path`：
    - 第一条「真实 user prompt」（`type == "user"`、非 `isMeta`、`message.content` 不含 `tool_result` 块）的 `turnOrigin == "host_synthetic"` 即子会话（正文以 `<system-reminder>` 开头，不可靠，不看正文）。找到它之前遇到含 `"user"` 但解码失败的行，说明分不清哪条才是第一条，照常提醒。
    - 本轮来源：用 Stop 的 `prompt_id` 匹配条目 `promptId` 得到真实 prompt 的 `turnOrigin`。只有已知自动来源（`host_synthetic`、`task_notification`）静音；`human`、`sdk`（Claude Desktop 里手打的斜杠命令）以及任何未知值都照常提醒。
+   - 同一个 `promptId` 可能被多轮共用：实测 Claude Desktop 里不经过队列（前面没有 `queue-operation` 条目）发出的 prompt 会沿用上一轮的 `promptId`（Stop 输入的 `prompt_id` 是否也沿用未核实，按沿用处理），这时 Stop 属于其中最后一轮。所以匹配后还要看之后带同一 `promptId` 的真实 prompt（跳过 `tool_result` 行）：任何一条不是已知自动来源就照常提醒，这样的行解码失败也照常提醒；第 3 条只看最后一条之后的内容。
    - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；用户中途打的字实测为 `origin.kind == "human"`，照常提醒；没有 `origin` 或 kind 没见过也当作用户插话，照常提醒（fail-open）。
    - 原因 `child_session`。
 3. 任何会话（主会话也算）里，本轮来源是已知自动来源、中途没插入用户消息（判定同第 2 条），并且本轮成功开出了一个会回头唤醒自己的 Desktop 会话：
@@ -93,7 +94,7 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 
 - 主会话被 task-notification / 子会话消息唤醒后停下的那一轮照常提醒（主会话首条 prompt 是 `human`，不适用第 2 条），除非满足第 3 条。
 - **全部 fail-open**：`turnOrigin` 是未文档化的内部字段，transcript 读不到、字段缺失、JSON 坏、找不到对应条目、`turnOrigin` 是没见过的值，都照常提醒。宁可多响，不可漏响。
-- **性能**：`bufio.Reader.ReadBytes` 流式读（不用 `bufio.Scanner`，含图片的超长行会超出 token 上限）；第 2、3 条共用 `scanTurn` 一次扫描；不含 `"user"` 字节的行在匹配前不做 JSON 解码；首条真实 prompt 之后、匹配到 `prompt_id` 之前只解码含该 prompt_id 的行；本轮 prompt 不是已知自动来源就立即返回；匹配后读完文件尾（Stop 属于最新一轮），只解码含 `"queued_command"`、`start_session` 字节的行和含待配对 `tool_use_id` 的行。约 6 MB transcript 最坏情况约 2 ms（`BenchmarkTurnScan`）。
+- **性能**：`bufio.Reader.ReadBytes` 流式读（不用 `bufio.Scanner`，含图片的超长行会超出 token 上限）；第 2、3 条共用 `scanTurn` 一次扫描；不含 `"user"` 字节的行在匹配前不做 JSON 解码；首条真实 prompt 之后、匹配到 `prompt_id` 之前只解码含该 prompt_id 的行；本轮 prompt 不是已知自动来源就立即返回；匹配后读完文件尾（Stop 属于最新一轮），只解码含 `"queued_command"`、`start_session` 字节的行、含待配对 `tool_use_id` 的行，以及含该 prompt_id 和 `"user"` 但不含 `"tool_use_id"` 的行。约 6 MB transcript 最坏情况约 2 ms（`BenchmarkTurnScan`）。
 - 未核实：Desktop 本地子会话运行时是否出现在父会话的 `background_tasks` 里。
 - 未核实：以 fork 方式开出的子会话，transcript 是否复制父会话历史。如果会，第一条真实 prompt 是父会话的 `human`，子会话会被当成主会话照常提醒（只是多响）。
 - 已知缺口（第 3 条）：Claude Desktop 在连续很多次子会话回报都没有用户消息后不再自动唤醒会话。若这正好发生在一次被 `session_pending` 静音的 Stop 之后，整条链停下时不会有任何提醒。上限值在 transcript 里看不到，无法据此判断，不处理。
