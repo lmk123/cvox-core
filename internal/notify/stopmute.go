@@ -29,8 +29,8 @@ import (
 //     origin are muted: host_synthetic, task_notification and peer (a
 //     subagent's hand-back, whose prompt is a meta entry; see isUserPrompt).
 //     A prompt without turnOrigin counts as automated only when it has
-//     promptSource "system" and a known automated origin.kind (seen on the
-//     task notification right after a hand-back; see automatedOrigin).
+//     promptSource "system" and a known automated origin.kind (the shape of
+//     the task notification written after a hand-back; see automatedOrigin).
 //     "human", "sdk" (slash commands typed in Claude Desktop) and any unknown
 //     origin alert, and so does a prompt id shared with any such prompt. A
 //     turn that took in a message the user may have typed mid-turn (a
@@ -215,8 +215,11 @@ var automatedOriginKinds = map[string]bool{
 // known automated kind: Claude Code 2.1.335 wrote the task notification that
 // follows a subagent hand-back without turnOrigin but with both of those,
 // while prompts the user types have promptSource "sdk" and origin.kind
-// "human". Anything else (such as "[Request interrupted by user]", which has
-// none of the three) alerts.
+// "human". Every such entry seen so far was a transcript-only record
+// (queueTranscriptOnly) that started no turn of its own (its text reached the
+// model with the next prompt), so no Stop has matched one yet; this covers the
+// case where one does start a turn. Anything else (such as "[Request
+// interrupted by user]", which has none of the three) alerts.
 func (e *transcriptEntry) automatedOrigin() bool {
 	if e.TurnOrigin != "" {
 		return automatedTurnOrigins[e.TurnOrigin]

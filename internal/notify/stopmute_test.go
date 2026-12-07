@@ -94,9 +94,11 @@ func handbackPrompt(promptID string) string {
 	}, promptID, "Another Claude session sent a message: <agent-message from=\"a7f85261c839c3953\">\n[Subagent hand-back] ...</agent-message>")
 }
 
-// bareTaskNotification is the task notification prompt that follows a
-// hand-back in Claude Code 2.1.335: not meta and without turnOrigin, but with
-// promptSource "system" and origin.kind "task-notification".
+// bareTaskNotification has the shape of the task notification Claude Code
+// 2.1.335 writes after a hand-back: not meta and without turnOrigin, but with
+// promptSource "system" and origin.kind "task-notification". The ones seen so
+// far were transcript-only records (queueTranscriptOnly) that started no turn;
+// the tests use it as the prompt of a turn to cover the case where one does.
 func bareTaskNotification(promptID string) string {
 	return promptEntry(map[string]any{
 		"promptSource": "system",
@@ -611,8 +613,10 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 func TestStopMuteReasonHandback(t *testing.T) {
 	// Shapes from real Claude Code 2.1.335 transcripts in Claude Desktop: a
 	// turn woken by a subagent's hand-back (a meta prompt with turnOrigin
-	// "peer") and the task notification turn right after it (no turnOrigin,
-	// promptSource "system", origin.kind "task-notification"). Each prompt is
+	// "peer") and the task notification written right after it (no
+	// turnOrigin, promptSource "system", origin.kind "task-notification"),
+	// here taken as the prompt of a turn of its own in case one ever starts
+	// one (the real ones were transcript-only records). Each prompt is
 	// preceded by a companion meta entry sharing its promptId.
 	turns := func(first string) []string {
 		return []string{
