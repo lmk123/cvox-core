@@ -79,9 +79,10 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
 
 1. Stop 输入的 `background_tasks` 里有 `type == "subagent"` 且 `status == "running"` 的条目 —— 会话只是暂停，后台 subagent 结束后会自动唤醒它。后台 shell（`type == "shell"`）和未知类型不算：dev server、watch 进程会一直 running 到会话结束，按它们静音会让之后每次 Stop 都没声音。`background_tasks` 在 `hookInput` 里保持 `json.RawMessage` 单独解码，形状不对只让这条规则失效。原因 `background_tasks`。
 2. 当前会话是 Claude Desktop 开出的子会话，且本轮不是用户亲手发起的。Desktop 子会话的 Stop 输入没有任何标记（无 `agent_id`），只能读 `transcript_path`：
-   - 第一条「真实 user prompt」（`type == "user"`、非 `isMeta`、`message.content` 不含 `tool_result` 块）的 `turnOrigin == "host_synthetic"` 即子会话（正文以 `<system-reminder>` 开头，不可靠，不看正文）。找到它之前遇到含 `"user"` 但解码失败的行，说明分不清哪条才是第一条，照常提醒。
-   - 本轮来源：用 Stop 的 `prompt_id` 匹配条目 `promptId` 得到真实 prompt 的 `turnOrigin`。只有已知自动来源（`host_synthetic`、`task_notification`）静音；`human`、`sdk`（Claude Desktop 里手打的斜杠命令）以及任何未知值都照常提醒。
-   - 同一个 `promptId` 可能被多轮共用：实测 Claude Desktop 里不经过队列（前面没有 `queue-operation` 条目）发出的 prompt 会沿用上一轮的 `promptId`（Stop 输入的 `prompt_id` 是否也沿用未核实，按沿用处理），这时 Stop 属于其中最后一轮。所以匹配后还要看之后带同一 `promptId` 的真实 prompt（跳过 `tool_result` 行）：任何一条不是已知自动来源就照常提醒，这样的行解码失败也照常提醒；第 3 条只看最后一条之后的内容。
+   - 「真实 user prompt」即发起一轮的条目：`type == "user"`、`message.content` 不含 `tool_result` 块，且非 `isMeta`，或是带 `turnOrigin` / `origin.kind` 的 `isMeta` 条目。subagent hand-back 唤醒的轮由 meta 条目发起（`isMeta: true`、`turnOrigin: "peer"`、`promptSource: "system"`、`origin.kind: "peer"`，origin 里还有 `from`、`handback: true`）；Desktop 在 prompt 旁边写的 system-reminder 等伴随 meta 条目也带同一个 `promptId`，但实测（本机全部 transcript，274 条）都没有 `turnOrigin`/`origin`/`promptSource`、带 `turnCompanion: true`，不能简单去掉 isMeta 过滤。不用 `turnPromptId` 判断：hand-back 之后的 task-notification 条目没有它。`[Request interrupted by user]` 是非 meta、三个字段都没有的条目，算真实 prompt，来源未知照常提醒。
+   - 第一条真实 user prompt 的 `turnOrigin == "host_synthetic"` 即子会话（正文以 `<system-reminder>` 开头，不可靠，不看正文）。找到它之前遇到含 `"user"` 但解码失败的行，说明分不清哪条才是第一条，照常提醒。
+   - 本轮来源：用 Stop 的 `prompt_id` 匹配条目 `promptId` 找到真实 prompt。有 `turnOrigin` 就只看它：只有已知自动来源（`host_synthetic`、`task_notification`、`peer`）静音；`human`、`sdk`（Claude Desktop 里手打的斜杠命令）以及任何未知值都照常提醒。没有 `turnOrigin` 时，只有 `promptSource == "system"` 且 `origin.kind` 是已知自动来源（`task-notification`、`peer`，和 queued_command 共用一张表）才算自动，其余照常提醒。实测 2.1.335 里 hand-back 之后紧跟的 task-notification 轮（非 meta）没有 `turnOrigin`，只有 `promptSource: "system"` 和 `origin.kind: "task-notification"`（同版本其他 task-notification 都带 `turnOrigin: "task_notification"`）；手打的 prompt 是 `promptSource: "sdk"`、`origin.kind: "human"`。`origin` 单独解码，形状不对只让这个回退失效。
+   - 同一个 `promptId` 可能被多轮共用：实测 Claude Desktop 里不经过队列（前面没有 `queue-operation` 条目）发出的 prompt 会沿用上一轮的 `promptId`（Stop 输入的 `prompt_id` 是否也沿用未核实，按沿用处理），这时 Stop 属于其中最后一轮。所以匹配后还要看之后带同一 `promptId` 的真实 prompt（跳过 `tool_result` 行和伴随 meta 条目，来源判定同上）：任何一条不是已知自动来源就照常提醒，这样的行解码失败也照常提醒；第 3 条只看最后一条之后的内容。
    - 轮次中途插入的消息记为 `type == "attachment"`、`attachment.type == "queued_command"` 的条目：`attachment.origin.kind` 是已知自动来源（`task-notification`、`peer`）的不影响判定；用户中途打的字实测为 `origin.kind == "human"`，照常提醒；没有 `origin` 或 kind 没见过也当作用户插话，照常提醒（fail-open）。
    - 原因 `child_session`。
 3. 任何会话（主会话也算）里，本轮来源是已知自动来源、中途没插入用户消息（判定同第 2 条），并且本轮成功开出了一个会回头唤醒自己的 Desktop 会话：
@@ -89,10 +90,10 @@ Stop 只在会话真正在等用户时才提醒，以下三种情况静音：
    - 为什么要求 `wake_when_done == true`：start_session 工具说明写的是本地会话结束一轮后，应用不论是否设置它都会唤醒父会话，但本机真实 transcript 里成功的 start_session 全都带了 `wake_when_done: true`，没有不带也会唤醒的实例。不要求它会扩大静音范围，不符合「宁可多响」，所以不带的启动照常提醒。
    - 只认本项目里的本地启动：`input.target` 缺失或是 `"local"`，且没有 `cwd`/`host`/`preset`。云端会话不会回头唤醒；新会话的目录从没在 Claude Desktop 打开过时应用也不唤醒父会话，开到别的目录、SSH 主机或已保存环境的会话可能就是这样，判断不了，照常提醒；没见过的 `target` 值同样照常提醒。
    - 按 `tool_use_id` 配对的 `tool_result`（`type == "user"` 条目里）不是 `is_error`，且文本（字符串，或数组里第一个 `text` 块）以 `Started session` 开头。
-   - 典型场景：主会话被上一轮子会话的回报唤醒（`host_synthetic`），开出下一轮后停下，下一轮结束还会唤醒它。原因 `session_pending`；子会话同时满足第 2、3 条时报 `child_session`。
+   - 典型场景：主会话被上一轮子会话的回报唤醒（`host_synthetic`；subagent hand-back 是 `peer`），开出下一轮后停下，下一轮结束还会唤醒它。原因 `session_pending`；子会话同时满足第 2、3 条时报 `child_session`。
    - 照常提醒：没开新会话的总结轮、转告子会话提问的轮、应用拒绝开会话改为提卡片的轮（结果不是 `Started session`）、`wake_when_done` 缺失或不是布尔 `true`、`input` 解码失败、云端/别的目录/SSH/已保存环境、结果报错、有 tool_use 没 tool_result（被中断）、用户亲手发起（`human`/`sdk`）的轮。
 
-- 主会话被 task-notification / 子会话消息唤醒后停下的那一轮照常提醒（主会话首条 prompt 是 `human`，不适用第 2 条），除非满足第 3 条。
+- 主会话被 task-notification / 子会话消息 / subagent hand-back 唤醒后停下的那一轮照常提醒（用户在等；主会话首条 prompt 是 `human`，不适用第 2 条），除非满足第 3 条。
 - **全部 fail-open**：`turnOrigin` 是未文档化的内部字段，transcript 读不到、字段缺失、JSON 坏、找不到对应条目、`turnOrigin` 是没见过的值，都照常提醒。宁可多响，不可漏响。
 - **性能**：`bufio.Reader.ReadBytes` 流式读（不用 `bufio.Scanner`，含图片的超长行会超出 token 上限）；第 2、3 条共用 `scanTurn` 一次扫描；不含 `"user"` 字节的行在匹配前不做 JSON 解码；首条真实 prompt 之后、匹配到 `prompt_id` 之前只解码含该 prompt_id 的行；本轮 prompt 不是已知自动来源就立即返回；匹配后读完文件尾（Stop 属于最新一轮），只解码含 `"queued_command"`、`start_session` 字节的行、含待配对 `tool_use_id` 的行，以及含该 prompt_id 和 `"user"` 但不含 `"tool_use_id"` 的行。约 6 MB transcript 最坏情况约 2 ms（`BenchmarkTurnScan`）。
 - 未核实：Desktop 本地子会话运行时是否出现在父会话的 `background_tasks` 里。
