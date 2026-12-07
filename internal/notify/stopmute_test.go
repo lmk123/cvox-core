@@ -664,6 +664,10 @@ func TestStopMuteReasonHandback(t *testing.T) {
 		{"companion meta entry after the prompt", append(append([]string{}, child...),
 			companionMeta("tn")), "tn", muteReasonChildSession},
 
+		{"meta message injected mid-turn with origin but no promptSource", append(append([]string{}, child...),
+			promptEntry(map[string]any{"isMeta": true, "origin": map[string]any{"kind": "task-notification"}},
+				"tn", "[SYSTEM NOTIFICATION - NOT USER INPUT] background task finished")), "tn", ""},
+
 		{"user typed during a hand-back turn", []string{
 			userPrompt("host_synthetic", "f1", childBrief),
 			handbackPrompt("hb"),

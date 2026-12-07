@@ -153,7 +153,11 @@ func (e *transcriptEntry) originKind() string {
 // meta entry (turnOrigin "peer", origin.kind "peer"). The other meta entries
 // carry the turn's promptId too (system-reminders the app adds alongside the
 // prompt), but in real transcripts none of them has turnOrigin or origin;
-// they are marked turnCompanion instead.
+// they are marked turnCompanion instead. Subagent transcripts also hold meta
+// messages injected mid-turn with origin.kind (coordinator, task-notification)
+// but no turnOrigin or promptSource. Taking such an entry for a prompt only
+// ever makes the Stop alert (automatedOrigin rejects it), so it is left that
+// way on purpose: better an extra sound than a missed one.
 func (e *transcriptEntry) isUserPrompt() bool {
 	if e.Type != "user" {
 		return false
