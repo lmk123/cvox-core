@@ -26,11 +26,15 @@ import (
 //     found by matching the Stop payload's prompt_id against the entries'
 //     promptId. Claude Desktop can reuse a prompt id for later turns, so
 //     every real prompt carrying it counts. Only turns from a known automated
-//     origin (host_synthetic, task_notification) are muted; "human", "sdk"
-//     (slash commands typed in Claude Desktop) and any unknown origin alert,
-//     and so does a prompt id shared with any such prompt. A turn that took in a
-//     message the user may have typed mid-turn (a queued_command attachment
-//     not from a known automated source) alerts too.
+//     origin are muted: host_synthetic, task_notification and peer (a
+//     subagent's hand-back, whose prompt is a meta entry; see isUserPrompt).
+//     A prompt without turnOrigin counts as automated only when it has
+//     promptSource "system" and a known automated origin.kind (the shape of
+//     the task notification written after a hand-back; see automatedOrigin).
+//     "human", "sdk" (slash commands typed in Claude Desktop) and any unknown
+//     origin alert, and so does a prompt id shared with any such prompt. A
+//     turn that took in a message the user may have typed mid-turn (a
+//     queued_command attachment not from a known automated source) alerts too.
 //  3. In any session, a turn from a known automated origin (with no user
 //     message mid-turn, as in 2) that successfully started a local Claude
 //     Desktop session in this project with wake_when_done: the new session will
@@ -117,21 +121,48 @@ func hasRunningBackgroundTask(raw json.RawMessage) bool {
 
 // transcriptEntry is the subset of a transcript JSONL line scanTurn needs to
 // find user prompts and their origin. message.content stays raw so big prompts
-// aren't fully decoded.
+// aren't fully decoded, and so does origin, so an odd shape there only
+// disables the checks that read it instead of failing the whole line.
 type transcriptEntry struct {
-	Type       string `json:"type"`
-	IsMeta     bool   `json:"isMeta"`
-	TurnOrigin string `json:"turnOrigin"`
-	PromptID   string `json:"promptId"`
-	Message    struct {
+	Type         string          `json:"type"`
+	IsMeta       bool            `json:"isMeta"`
+	TurnOrigin   string          `json:"turnOrigin"`
+	PromptSource string          `json:"promptSource"`
+	Origin       json.RawMessage `json:"origin"`
+	PromptID     string          `json:"promptId"`
+	Message      struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
 
-// isUserPrompt reports whether the entry is a real user prompt: a "user" entry
-// that is neither a meta entry nor a tool_result carrier.
+// originKind returns origin.kind, or "" when it is missing or doesn't decode.
+func (e *transcriptEntry) originKind() string {
+	var o struct {
+		Kind string `json:"kind"`
+	}
+	if len(e.Origin) == 0 || json.Unmarshal(e.Origin, &o) != nil {
+		return ""
+	}
+	return o.Kind
+}
+
+// isUserPrompt reports whether the entry is a real user prompt, the entry that
+// starts a turn: a "user" entry that is not a tool_result carrier and either
+// is not a meta entry or is a meta entry that carries the turn's origin
+// (turnOrigin or origin.kind). A subagent hand-back starts its turn with such a
+// meta entry (turnOrigin "peer", origin.kind "peer"). The other meta entries
+// carry the turn's promptId too (system-reminders the app adds alongside the
+// prompt), but in real transcripts none of them has turnOrigin or origin;
+// they are marked turnCompanion instead. Subagent transcripts also hold meta
+// messages injected mid-turn with origin.kind (coordinator, task-notification)
+// but no turnOrigin or promptSource. Taking such an entry for a prompt only
+// ever makes the Stop alert (automatedOrigin rejects it), so it is left that
+// way on purpose: better an extra sound than a missed one.
 func (e *transcriptEntry) isUserPrompt() bool {
-	if e.Type != "user" || e.IsMeta {
+	if e.Type != "user" {
+		return false
+	}
+	if e.IsMeta && e.TurnOrigin == "" && e.originKind() == "" {
 		return false
 	}
 	var blocks []struct {
@@ -155,26 +186,48 @@ var userTypeMarker = []byte(`"user"`)
 var toolUseIDMarker = []byte(`"tool_use_id"`)
 
 // automatedTurnOrigins are the turnOrigin values of turns the user didn't start:
-// a host-injected event (a child session's brief, a side-session report) and a
-// background task's notification. Anything else, including "sdk" (a slash
-// command typed in Claude Desktop) and values not seen yet, alerts.
+// a host-injected event (a child session's brief, a side-session report), a
+// background task's notification and a message from a peer (a subagent's
+// hand-back, which starts its turn with a meta entry). Anything else, including
+// "sdk" (a slash command typed in Claude Desktop) and values not seen yet,
+// alerts.
 var automatedTurnOrigins = map[string]bool{
 	"host_synthetic":    true,
 	"task_notification": true,
+	"peer":              true,
 }
 
-var queuedCommandMarker = []byte(`"queued_command"`)
-
-// automatedQueuedOrigins are the origin.kind values of messages injected into a
-// running turn (queued_command attachments) that the user didn't send: a
-// background task's notification and a subagent's message. A message the user
-// types while the turn runs lands as a queued_command too, with origin kind
-// "human"; it means the user is waiting on this turn. A missing origin or a
-// kind not listed here is taken for one as well.
-var automatedQueuedOrigins = map[string]bool{
+// automatedOriginKinds are the origin.kind values of messages the user didn't
+// send: a background task's notification and a peer's message (such as a
+// subagent's hand-back). They decide both a queued_command attachment injected
+// into a running turn and a prompt that lacks turnOrigin (automatedOrigin). A
+// message the user types while the turn runs lands as a queued_command too,
+// with origin kind "human"; it means the user is waiting on this turn. A
+// missing origin or a kind not listed here is taken for one as well.
+var automatedOriginKinds = map[string]bool{
 	"task-notification": true,
 	"peer":              true,
 }
+
+// automatedOrigin reports whether a prompt (isUserPrompt) comes from a known
+// automated source. turnOrigin decides when present. Without it, the prompt
+// counts as automated only when promptSource is "system" and origin.kind is a
+// known automated kind: Claude Code 2.1.335 wrote the task notification that
+// follows a subagent hand-back without turnOrigin but with both of those,
+// while prompts the user types have promptSource "sdk" and origin.kind
+// "human". Every such entry seen so far was a transcript-only record
+// (queueTranscriptOnly) that started no turn of its own (its text reached the
+// model with the next prompt), so no Stop has matched one yet; this covers the
+// case where one does start a turn. Anything else (such as "[Request
+// interrupted by user]", which has none of the three) alerts.
+func (e *transcriptEntry) automatedOrigin() bool {
+	if e.TurnOrigin != "" {
+		return automatedTurnOrigins[e.TurnOrigin]
+	}
+	return e.PromptSource == "system" && automatedOriginKinds[e.originKind()]
+}
+
+var queuedCommandMarker = []byte(`"queued_command"`)
 
 // isUserQueuedMessage reports whether the line is a queued_command attachment
 // that a known automated source did not send, i.e. one that may have come from
@@ -195,7 +248,7 @@ func isUserQueuedMessage(line []byte) bool {
 		Kind string `json:"kind"`
 	}
 	_ = json.Unmarshal(e.Attachment.Origin, &origin) // missing or odd origin: unknown kind
-	return !automatedQueuedOrigins[origin.Kind]
+	return !automatedOriginKinds[origin.Kind]
 }
 
 var startSessionMarker = []byte("start_session")
@@ -337,7 +390,7 @@ type turnScan struct {
 	// session was started by another Claude Desktop session.
 	childSession bool
 	// automatedTurn: the turn's prompt was found, came from a known automated
-	// origin (automatedTurnOrigins) and the turn took in no message the user
+	// origin (automatedOrigin) and the turn took in no message the user
 	// may have typed mid-turn (isUserQueuedMessage).
 	automatedTurn bool
 	// startedWakingSession: the turn successfully started a local session in
@@ -391,7 +444,7 @@ func scanTurn(path, promptID string) turnScan {
 					return turnScan{} // may be a later prompt: can't tell, fail open
 				}
 				if e.PromptID == promptID && e.isUserPrompt() {
-					if !automatedTurnOrigins[e.TurnOrigin] {
+					if !e.automatedOrigin() {
 						return turnScan{}
 					}
 					pending = nil
@@ -424,7 +477,7 @@ func scanTurn(path, promptID string) turnScan {
 					s.childSession = e.TurnOrigin == "host_synthetic"
 				}
 				if e.PromptID == promptID {
-					if !automatedTurnOrigins[e.TurnOrigin] {
+					if !e.automatedOrigin() {
 						return turnScan{}
 					}
 					matched = true

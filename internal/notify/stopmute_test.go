@@ -54,6 +54,58 @@ func metaEntry(origin, promptID string) string {
 	return string(b)
 }
 
+// promptEntry is a user prompt entry with exactly the given extra fields
+// (isMeta, turnOrigin, promptSource, origin, ...), for shapes userPrompt can't
+// build.
+func promptEntry(fields map[string]any, promptID, text string) string {
+	e := map[string]any{
+		"type":     "user",
+		"promptId": promptID,
+		"message":  map[string]any{"role": "user", "content": text},
+	}
+	for k, v := range fields {
+		e[k] = v
+	}
+	b, _ := json.Marshal(e)
+	return string(b)
+}
+
+// companionMeta is a meta entry Claude Desktop writes next to a turn's prompt
+// with the same promptId (seen right before a hand-back and the task
+// notification after it): no turnOrigin, origin or promptSource.
+func companionMeta(promptID string) string {
+	return promptEntry(map[string]any{"isMeta": true, "turnCompanion": true}, promptID,
+		"<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>")
+}
+
+// handbackPrompt is the prompt of a turn woken by a subagent's hand-back, as
+// Claude Code 2.1.335 writes it in Claude Desktop: a meta entry with
+// turnOrigin and origin.kind "peer".
+func handbackPrompt(promptID string) string {
+	return promptEntry(map[string]any{
+		"isMeta":       true,
+		"turnOrigin":   "peer",
+		"promptSource": "system",
+		"turnPromptId": promptID,
+		"origin": map[string]any{
+			"kind": "peer", "from": "a7f85261c839c3953", "senderTaskId": "a7f85261c839c3953",
+			"body": "[Subagent hand-back] The text below is the final report of a subagent.", "handback": true,
+		},
+	}, promptID, "Another Claude session sent a message: <agent-message from=\"a7f85261c839c3953\">\n[Subagent hand-back] ...</agent-message>")
+}
+
+// bareTaskNotification has the shape of the task notification Claude Code
+// 2.1.335 writes after a hand-back: not meta and without turnOrigin, but with
+// promptSource "system" and origin.kind "task-notification". The ones seen so
+// far were transcript-only records (queueTranscriptOnly) that started no turn;
+// the tests use it as the prompt of a turn to cover the case where one does.
+func bareTaskNotification(promptID string) string {
+	return promptEntry(map[string]any{
+		"promptSource": "system",
+		"origin":       map[string]any{"kind": "task-notification", "producer": "session-task", "runId": "r1"},
+	}, promptID, "<task-notification>\n<task-id>a7f85261c839c3953</task-id>\n</task-notification>")
+}
+
 func assistantEntry(text string) string {
 	b, _ := json.Marshal(map[string]any{
 		"type":    "assistant",
@@ -336,6 +388,19 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 			startSessionUse("toolu_w1", true),
 			toolResultFor("w1", "toolu_w1", startedText, false),
 		}, muteReasonSessionPending},
+		{"hand-back turn starts a waking session", []string{
+			companionMeta("w1"),
+			handbackPrompt("w1"),
+			startSessionUse("toolu_w1", true),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+		}, muteReasonSessionPending},
+		{"task notification without turnOrigin starts a waking session", []string{
+			companionMeta("w1"),
+			bareTaskNotification("w1"),
+			startSessionUse("toolu_w1", true),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+			companionMeta("w1"),
+		}, muteReasonSessionPending},
 		{"one of several start_session calls succeeds", []string{
 			woken,
 			startSessionUse("toolu_a", true),
@@ -492,6 +557,14 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 			userPromptBlocks("host_synthetic", "w1", `<system-reminder>The session "Round 2" you started ended its turn.</system-reminder>`),
 			assistantEntry("All rounds done. Merge the PR?"),
 		}, ""},
+		{"hand-back reusing the prompt id after a start", []string{
+			woken,
+			startSessionUse("toolu_w1", true),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+			companionMeta("w1"),
+			handbackPrompt("w1"),
+			assistantEntry("The subagent found nothing."),
+		}, ""},
 		{"user turn reusing the prompt id after a start", []string{
 			woken,
 			startSessionUse("toolu_w1", true),
@@ -535,6 +608,113 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 			t.Errorf("stopMuteReason() = %q, want %q", got, muteReasonChildSession)
 		}
 	})
+}
+
+func TestStopMuteReasonHandback(t *testing.T) {
+	// Shapes from real Claude Code 2.1.335 transcripts in Claude Desktop: a
+	// turn woken by a subagent's hand-back (a meta prompt with turnOrigin
+	// "peer") and the task notification written right after it (no
+	// turnOrigin, promptSource "system", origin.kind "task-notification"),
+	// here taken as the prompt of a turn of its own in case one ever starts
+	// one (the real ones were transcript-only records). Each prompt is
+	// preceded by a companion meta entry sharing its promptId.
+	turns := func(first string) []string {
+		return []string{
+			`{"type":"queue-operation","operation":"enqueue"}`,
+			first,
+			toolResult("f1"),
+			assistantEntry("started a background subagent"),
+			companionMeta("hb"),
+			handbackPrompt("hb"),
+			assistantEntry("the subagent reported back"),
+			companionMeta("tn"),
+			bareTaskNotification("tn"),
+			assistantEntry("noted"),
+		}
+	}
+	child := turns(userPromptBlocks("host_synthetic", "f1", childBrief))
+	main := turns(userPrompt("human", "f1", "test the sleep behavior"))
+
+	type testCase struct {
+		name   string
+		lines  []string
+		prompt string
+		want   string
+	}
+	cases := []testCase{
+		{"child session hand-back turn", child, "hb", muteReasonChildSession},
+		{"child session task notification after a hand-back", child, "tn", muteReasonChildSession},
+		// In a top-level session the turn after a hand-back ending means the
+		// user is waiting.
+		{"main session hand-back turn", main, "hb", ""},
+		{"main session task notification after a hand-back", main, "tn", ""},
+
+		// Companion meta entries are not prompts.
+		{"only a companion meta entry carries the prompt id", append(append([]string{}, child...),
+			companionMeta("co"), assistantEntry("?")), "co", ""},
+		{"companion meta entry before the first prompt", []string{
+			companionMeta("f1"),
+			userPrompt("host_synthetic", "f1", childBrief),
+			handbackPrompt("hb"),
+		}, "hb", muteReasonChildSession},
+
+		// The prompt id reused by later prompts.
+		{"user turn reusing a hand-back's prompt id", append(append([]string{}, child...),
+			userPrompt("human", "tn", "what did it find?"), assistantEntry("this")), "tn", ""},
+		{"interrupted marker reusing the prompt id", append(append([]string{}, child...),
+			promptEntry(nil, "hb", "[Request interrupted by user]")), "hb", ""},
+		{"task notification reusing a hand-back's prompt id", append(append([]string{}, child...),
+			companionMeta("hb"), bareTaskNotification("hb"), assistantEntry("noted")), "hb", muteReasonChildSession},
+		{"companion meta entry after the prompt", append(append([]string{}, child...),
+			companionMeta("tn")), "tn", muteReasonChildSession},
+
+		{"meta message injected mid-turn with origin but no promptSource", append(append([]string{}, child...),
+			promptEntry(map[string]any{"isMeta": true, "origin": map[string]any{"kind": "task-notification"}},
+				"tn", "[SYSTEM NOTIFICATION - NOT USER INPUT] background task finished")), "tn", ""},
+
+		{"user typed during a hand-back turn", []string{
+			userPrompt("host_synthetic", "f1", childBrief),
+			handbackPrompt("hb"),
+			queuedCommand(map[string]any{"kind": "human"}, "also check Y"),
+			assistantEntry("done"),
+		}, "hb", ""},
+	}
+
+	// Fail open: a prompt whose origin isn't clearly automated alerts, even in
+	// a child session.
+	failOpen := map[string]map[string]any{
+		"no turnOrigin, promptSource sdk": {"promptSource": "sdk",
+			"origin": map[string]any{"kind": "task-notification"}},
+		"no turnOrigin, no promptSource": {
+			"origin": map[string]any{"kind": "task-notification"}},
+		"no turnOrigin, origin kind human": {"promptSource": "system",
+			"origin": map[string]any{"kind": "human"}},
+		"no turnOrigin, unknown origin kind": {"promptSource": "system",
+			"origin": map[string]any{"kind": "some_future_kind"}},
+		"no turnOrigin, origin not an object": {"promptSource": "system",
+			"origin": "task-notification"},
+		"no turnOrigin, no origin": {"promptSource": "system"},
+		"meta prompt with unknown turnOrigin": {"isMeta": true, "turnOrigin": "some_future_origin",
+			"promptSource": "system", "origin": map[string]any{"kind": "peer"}},
+		"meta prompt with human turnOrigin":  {"isMeta": true, "turnOrigin": "human"},
+		"meta prompt with human origin kind": {"isMeta": true, "origin": map[string]any{"kind": "human"}},
+	}
+	for name, fields := range failOpen {
+		cases = append(cases, testCase{name, []string{
+			userPrompt("host_synthetic", "f1", childBrief),
+			companionMeta("x"),
+			promptEntry(fields, "x", "<task-notification/>"),
+		}, "x", ""})
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := writeTranscript(t, c.lines...)
+			if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: c.prompt}); got != c.want {
+				t.Errorf("stopMuteReason() = %q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
 func TestStopMuteReasonFirstPromptMissingOrigin(t *testing.T) {
