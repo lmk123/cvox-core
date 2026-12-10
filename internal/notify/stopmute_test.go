@@ -832,8 +832,8 @@ func TestStopSelfPending(t *testing.T) {
 		{"waiting on a background shell", lines(append(backgroundBash("c1"),
 			assistantEntry("Waiting for the background lint."))...), "c1", runningShell, muteReasonChildSession, true},
 		{"woken by a notification, still waiting on another shell", lines(append(backgroundBash("c1"),
-			wrapUpUse("api-request-blob"), // not an assistant entry: doesn't count
 			userPrompt("task_notification", "c2", "<task-notification/>"),
+			wrapUpUse("api-request-blob"), // in this turn, but not an assistant entry: doesn't count
 			assistantEntry("Lint passed; the sync is still running."))...), "c2", runningShell, muteReasonChildSession, true},
 		{"wrap_up only in an earlier turn", lines(
 			wrapUpUse("assistant"),

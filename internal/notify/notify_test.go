@@ -241,8 +241,8 @@ func TestRunChildPending(t *testing.T) {
 }
 
 func TestRunPendingMarkerErrorIsLogged(t *testing.T) {
-	// A data directory that can't hold the marker leaves the Stop alerting
-	// as usual and logs the error.
+	// A data directory that can't hold the marker leaves the mute decision
+	// unchanged (muted here, by the running subagent) and logs the error.
 	h := newHarness(t)
 	h.setOption("STOP_MESSAGE", "stop")
 	h.setOption("DEBUG", "true")
