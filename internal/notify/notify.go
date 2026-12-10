@@ -126,10 +126,11 @@ func Run(r io.Reader, env Env) {
 
 	// Built-in mute rules. Evaluated only when they matter (the alert is on,
 	// or debug wants to log the reason), so a silenced alert never reads the
-	// transcript.
+	// transcript or writes a pending marker.
 	muteReason := ""
 	if key != "" && (enabled || opts.Debug) {
-		muteReason = muteReasonFor(key, input)
+		marks := newPendingMarks(env.Getenv(envPluginData), env.Getenv(envHostSessionID))
+		muteReason = muteReasonFor(key, input, marks, log)
 	}
 
 	// In debug mode every received event is logged, including the ones that
@@ -165,8 +166,9 @@ func alertFor(key string, opts options.Options) (enabled bool, message string) {
 }
 
 // muteReasonFor returns why the event for key should stay silent under the
-// built-in mute rules, or "" to alert.
-func muteReasonFor(key string, input hookInput) string {
+// built-in mute rules, or "" to alert. For Stop it also records whether this
+// session will run another turn on its own (pending.go).
+func muteReasonFor(key string, input hookInput, marks pendingMarks, log debugLog) string {
 	switch key {
 	case keyPermission:
 		// Some tools (Claude Desktop's Preview tools) fire PermissionRequest
@@ -175,7 +177,11 @@ func muteReasonFor(key string, input hookInput) string {
 			return muteReasonTool
 		}
 	case keyStop:
-		return stopMuteReason(input)
+		reason, pending := stopMuteReason(input, marks.isPending)
+		if err := marks.record(pending); err != nil {
+			log.errorf("pending marker: %v", err)
+		}
+		return reason
 	}
 	return ""
 }
