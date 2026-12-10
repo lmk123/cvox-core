@@ -426,13 +426,24 @@ var reportNoteMarker = []byte("you started (")
 var reportNotePattern = regexp.MustCompile(`you started \(([^)]*)\) `)
 
 // plainReportNote reports whether the text following a note's session id is
-// the plain "finished a turn" note, followed by its details in parentheses or
-// by the end of the sentence. Other wordings seen in real transcripts are
-// "finished a turn and then reported that it was waiting on the user" and
-// "was stopped before its turn …".
+// the plain "finished a turn" note: "finished a turn" ends the sentence,
+// right away or after its details in parentheses (branch, PR). Other wordings
+// seen in real transcripts are "finished a turn and then reported that it was
+// waiting on the user", which may also follow the details, and "was stopped
+// before its turn …".
 func plainReportNote(rest string) bool {
-	const plain = "finished a turn"
-	return strings.HasPrefix(rest, plain+" (") || strings.HasPrefix(rest, plain+".")
+	rest, ok := strings.CutPrefix(rest, "finished a turn")
+	if !ok {
+		return false
+	}
+	if details, ok := strings.CutPrefix(rest, " ("); ok {
+		end := strings.IndexByte(details, ')')
+		if end < 0 {
+			return false
+		}
+		rest = details[end+1:]
+	}
+	return strings.HasPrefix(rest, ".")
 }
 
 // reportedSessions returns the session ids of the report notes in a prompt

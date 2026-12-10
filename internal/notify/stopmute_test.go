@@ -770,7 +770,9 @@ const (
 	finishedBranch = `finished a turn (branch "claude/nice-blackburn-2c028c", PR #9).`
 	finishedPlain  = `finished a turn.`
 	waitingOnUser  = `finished a turn and then reported that it was waiting on the user.`
-	stoppedEarly   = `was stopped before its turn ended.`
+	// The waiting wording follows the details when the note has them.
+	waitingOnUserBranch = `finished a turn (branch "claude/nice-blackburn-2c028c") and then reported that it was waiting on the user.`
+	stoppedEarly        = `was stopped before its turn ended.`
 )
 
 // reportPrompt is the host_synthetic prompt (string content, as in real
@@ -958,6 +960,8 @@ func TestStopMuteReasonChildPending(t *testing.T) {
 			pendingSet(childID), ""},
 		{"session waiting on the user", []string{reportPrompt("w1", reportNote(childID, waitingOnUser)), waitReply},
 			pendingSet(childID), ""},
+		{"session waiting on the user, with branch", []string{reportPrompt("w1", reportNote(childID, waitingOnUserBranch)), waitReply},
+			pendingSet(childID), ""},
 		{"session stopped before its turn ended", []string{reportPrompt("w1", reportNote(childID, stoppedEarly)), waitReply},
 			pendingSet(childID), ""},
 		{"pending session next to one waiting on the user", []string{reportPrompt("w1",
@@ -1024,8 +1028,11 @@ func TestReportedSessions(t *testing.T) {
 		{"one", reportNote(childID, finishedBranch), []string{childID}},
 		{"two", reportNote(childID, finishedBranch) + "\n" + reportNote(child2ID, finishedPlain), []string{childID, child2ID}},
 		{"waiting on the user", reportNote(childID, waitingOnUser), nil},
+		{"waiting on the user, with branch", reportNote(childID, waitingOnUserBranch), nil},
 		{"stopped", reportNote(childID, stoppedEarly), nil},
 		{"unknown wording", reportNote(childID, "finished a turnaround."), nil},
+		{"unknown wording after the details", reportNote(childID, `finished a turn (PR #9), then left.`), nil},
+		{"details never closed", reportNote(childID, `finished a turn (branch "x".`), nil},
 		{"empty id", reportNote("", finishedBranch), nil},
 		{"id not local_", reportNote("7a1c2b3d", finishedBranch), nil},
 	}

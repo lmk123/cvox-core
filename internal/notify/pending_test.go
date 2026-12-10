@@ -34,9 +34,20 @@ func TestPendingMarksRecord(t *testing.T) {
 		t.Errorf("isPending(%s), isPending(%s) = %v, %v; want true, false",
 			childID, child2ID, m.isPending(childID), m.isPending(child2ID))
 	}
-	// Rewriting refreshes the marker.
+	// Rewriting refreshes the marker's mtime.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.record(true); err != nil {
 		t.Fatalf("record(true) again: %v", err)
+	}
+	info, err := os.Stat(marker)
+	if err != nil {
+		t.Fatalf("marker gone after rewriting: %v", err)
+	}
+	if !info.ModTime().After(old.Add(time.Minute)) {
+		t.Errorf("marker mtime %v not refreshed (backdated to %v)", info.ModTime(), old)
 	}
 	if err := m.record(false); err != nil {
 		t.Fatalf("record(false): %v", err)
