@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 )
 
 // Built-in mute rules for the Stop path. A Stop event only deserves an alert
-// when the session is really waiting on the user. Three cases are muted:
+// when the session is really waiting on the user. Four cases are muted:
 //
 //  1. background_tasks has a running background subagent: the session merely
 //     paused and will be woken automatically when the subagent finishes. The
@@ -46,6 +47,25 @@ import (
 //     review round after another): each report wakes it, it starts the next
 //     round and stops. The turn that only summarizes, relays a question or
 //     proposes a session card started no waking session, so it alerts.
+//  4. In any session, a turn from a known automated origin (with no user
+//     message mid-turn, as in 2) woken by Claude Desktop's reports of sessions
+//     it started, where every reported session will run another turn on its
+//     own: it stopped with background work still running (see pending.go).
+//     The app reports a session that finished a turn even when that session
+//     only stopped to wait for a background command, and the woken session
+//     then just says "it's still running, waiting for it" and stops. When the
+//     reported session's background work ends it runs another turn, and the
+//     app wakes this session again after it. Each Stop records whether this
+//     session is pending in that sense (selfPending in stopMuteReason):
+//     a running background subagent; or, in a turn from a known automated
+//     origin, a waking session started as in 3, or a running background
+//     shell while the turn did not call the wrap_up tool. A running shell
+//     alone isn't enough, since a dev server may run forever (see rule 1).
+//     Claude Desktop's wrap_up closes a turn whose work is done: in real
+//     child-session transcripts no automated turn that later woke on its own
+//     background work had called it, while nearly every turn that ended a
+//     session's work had. A note with other wording (the session is waiting
+//     on the user, or was stopped) or a session without a fresh marker alerts.
 //
 // turnOrigin is an undocumented internal field, so every rule fails open: an
 // unreadable transcript, a missing field, broken JSON or no matching entry all
@@ -67,56 +87,100 @@ import (
 // clicking a session card the parent proposed. Rule 2 still mutes that
 // child's automated turns, so nothing alerts when it finishes. A child's
 // transcript doesn't say how it was started, so cvox-core can't tell.
+//
+// Known gap in rule 4: a reported session that stopped without calling wrap_up
+// while a shell that never ends (a dev server) was running, and that won't run
+// another turn on its own, still counts as pending, so nothing alerts. Rule
+// 3's gap (the cap on automatic wakes) applies to rule 4 as well.
 
 const (
 	muteReasonBackgroundTasks = "background_tasks"
 	muteReasonChildSession    = "child_session"
 	muteReasonSessionPending  = "session_pending"
+	muteReasonChildPending    = "child_pending"
 )
 
-// stopMuteReason returns why a Stop event should be muted, or "" to alert.
-func stopMuteReason(input hookInput) string {
-	if hasRunningBackgroundTask(input.BackgroundTasks) {
-		return muteReasonBackgroundTasks
+// stopMuteReason returns why a Stop event should be muted ("" to alert), and
+// whether this session will run another turn on its own (selfPending, the
+// marker rule 4 reads; see pending.go). isPending reports whether a session
+// reported in this turn's prompt has a fresh marker; nil means none has.
+func stopMuteReason(input hookInput, isPending func(id string) bool) (reason string, selfPending bool) {
+	bg := runningBackgroundTasks(input.BackgroundTasks)
+	if bg.subagent {
+		return muteReasonBackgroundTasks, true
 	}
 	if input.TranscriptPath == "" || input.PromptID == "" {
-		return ""
+		return "", false
 	}
 	s := scanTurn(input.TranscriptPath, input.PromptID)
-	switch {
-	case !s.automatedTurn:
-		return ""
-	case s.childSession:
-		return muteReasonChildSession
-	case s.startedWakingSession:
-		return muteReasonSessionPending
+	if !s.automatedTurn {
+		return "", false
 	}
-	return ""
+	selfPending = s.startedWakingSession || (bg.shell && !s.wrappedUp)
+	switch {
+	case s.childSession:
+		return muteReasonChildSession, selfPending
+	case s.startedWakingSession:
+		return muteReasonSessionPending, selfPending
+	case allPending(s.reported, isPending):
+		return muteReasonChildPending, selfPending
+	}
+	return "", selfPending
 }
 
-// hasRunningBackgroundTask reports whether the raw background_tasks value is an
-// array containing a subagent entry whose status is "running". Only subagents
-// are guaranteed to finish and wake the session; shells (dev servers,
-// watchers) and unknown types may run forever, so they fail open. It is
-// decoded here, separately from the rest of the payload, so an unexpected
-// shape only disables this rule instead of failing the whole hook input decode.
-func hasRunningBackgroundTask(raw json.RawMessage) bool {
-	if len(raw) == 0 {
+// allPending reports whether ids is not empty and every session in it is
+// pending.
+func allPending(ids []string, isPending func(string) bool) bool {
+	if len(ids) == 0 || isPending == nil {
 		return false
+	}
+	for _, id := range ids {
+		if !isPending(id) {
+			return false
+		}
+	}
+	return true
+}
+
+// backgroundTasks is what Stop's background_tasks says is still running.
+type backgroundTasks struct {
+	// subagent: a background subagent, which always finishes and wakes the
+	// session.
+	subagent bool
+	// shell: a background shell, which may finish and wake the session (a
+	// lint or build run) or run forever (a dev server or watcher).
+	shell bool
+}
+
+// runningBackgroundTasks reads the raw background_tasks value: an array of
+// entries with type and status. Only "running" subagents and shells count;
+// unknown types fail open. It is decoded here, separately from the rest of the
+// payload, so an unexpected shape only disables the rules that read it instead
+// of failing the whole hook input decode.
+func runningBackgroundTasks(raw json.RawMessage) backgroundTasks {
+	var bg backgroundTasks
+	if len(raw) == 0 {
+		return bg
 	}
 	var tasks []struct {
 		Type   string `json:"type"`
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(raw, &tasks); err != nil {
-		return false
+		return bg
 	}
 	for _, t := range tasks {
-		if t.Type == "subagent" && t.Status == "running" {
-			return true
+		if t.Status != "running" {
+			continue
+		}
+		switch t.Type {
+		case "subagent":
+			bg.subagent = true
+		case "shell":
+			bg.shell = true
 		}
 	}
-	return false
+	return bg
 }
 
 // transcriptEntry is the subset of a transcript JSONL line scanTurn needs to
@@ -276,23 +340,9 @@ func isStartSessionTool(name string) bool {
 // which a start in another folder, on an SSH host or from a saved environment
 // may be. cvox-core can't tell, so those starts fail open.
 func wakingStartSessionIDs(line []byte) [][]byte {
-	var e struct {
-		Type    string `json:"type"`
-		Message struct {
-			Content []struct {
-				Type  string          `json:"type"`
-				ID    string          `json:"id"`
-				Name  string          `json:"name"`
-				Input json.RawMessage `json:"input"`
-			} `json:"content"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(line, &e) != nil || e.Type != "assistant" {
-		return nil
-	}
 	var ids [][]byte
-	for _, b := range e.Message.Content {
-		if b.Type != "tool_use" || b.ID == "" || !isStartSessionTool(b.Name) {
+	for _, b := range assistantToolUses(line) {
+		if b.ID == "" || !isStartSessionTool(b.Name) {
 			continue
 		}
 		var in struct {
@@ -312,6 +362,131 @@ func wakingStartSessionIDs(line []byte) [][]byte {
 		}
 	}
 	return ids
+}
+
+// toolUse is a tool_use block of an assistant entry.
+type toolUse struct {
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+// assistantToolUses returns the tool_use blocks of an "assistant" line, or nil
+// for any other line (other entry types, such as api-request-blob, repeat
+// tool_use blocks) or one that doesn't decode.
+func assistantToolUses(line []byte) []toolUse {
+	var e struct {
+		Type    string `json:"type"`
+		Message struct {
+			Content []struct {
+				Type string `json:"type"`
+				toolUse
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &e) != nil || e.Type != "assistant" {
+		return nil
+	}
+	var uses []toolUse
+	for _, b := range e.Message.Content {
+		if b.Type == "tool_use" {
+			uses = append(uses, b.toolUse)
+		}
+	}
+	return uses
+}
+
+var wrapUpMarker = []byte(`wrap_up"`)
+
+// isWrapUpTool reports whether a tool name is Claude Desktop's wrap_up tool
+// (mcp__ccd_turn__wrap_up), which closes a turn whose work is done, bare or
+// under an MCP server prefix.
+func isWrapUpTool(name string) bool {
+	return name == "wrap_up" || strings.HasSuffix(name, "__wrap_up")
+}
+
+// callsWrapUp reports whether an assistant line calls the wrap_up tool.
+func callsWrapUp(line []byte) bool {
+	for _, b := range assistantToolUses(line) {
+		if isWrapUpTool(b.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+var reportNoteMarker = []byte("you started (")
+
+// reportNotePattern finds the notes Claude Desktop puts in the prompt that
+// wakes a session when sessions it started end a turn:
+//
+//	The session "<title>" you started (local_<id>) finished a turn (branch "…", PR #1). It reported …
+//
+// The text after the id is matched separately (plainReportNote).
+var reportNotePattern = regexp.MustCompile(`you started \(([^)]*)\) `)
+
+// plainReportNote reports whether the text following a note's session id is
+// the plain "finished a turn" note: "finished a turn" ends the sentence,
+// right away or after its details in parentheses (branch, PR). Other wordings
+// seen in real transcripts are "finished a turn and then reported that it was
+// waiting on the user", which may also follow the details, and "was stopped
+// before its turn …".
+func plainReportNote(rest string) bool {
+	rest, ok := strings.CutPrefix(rest, "finished a turn")
+	if !ok {
+		return false
+	}
+	if details, ok := strings.CutPrefix(rest, " ("); ok {
+		end := strings.IndexByte(details, ')')
+		if end < 0 {
+			return false
+		}
+		rest = details[end+1:]
+	}
+	return strings.HasPrefix(rest, ".")
+}
+
+// reportedSessions returns the session ids of the report notes in a prompt
+// (see reportNotePattern), or nil when there are none or any of them is not a
+// plain "finished a turn" note for a well-formed session id: rule 4 then
+// doesn't apply.
+func reportedSessions(line []byte, e *transcriptEntry) []string {
+	if !bytes.Contains(line, reportNoteMarker) {
+		return nil
+	}
+	text := promptText(e.Message.Content)
+	var ids []string
+	for _, m := range reportNotePattern.FindAllStringSubmatchIndex(text, -1) {
+		id := text[m[2]:m[3]]
+		if !hostSessionIDPattern.MatchString(id) || !plainReportNote(text[m[1]:]) {
+			return nil
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// promptText returns a prompt's text: its content when that is a string, else
+// its text blocks joined by newlines.
+func promptText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	var texts []string
+	for _, b := range blocks {
+		if b.Type == "text" {
+			texts = append(texts, b.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
 }
 
 // startedSessionResult reports whether a user line carries a successful
@@ -397,6 +572,12 @@ type turnScan struct {
 	// this project with wake_when_done, which will wake this session when its
 	// turn ends.
 	startedWakingSession bool
+	// wrappedUp: the turn called Claude Desktop's wrap_up tool.
+	wrappedUp bool
+	// reported: the sessions whose plain "finished a turn" notes are in the
+	// turn's prompt (reportedSessions); nil when there are none or any note
+	// reads otherwise.
+	reported []string
 }
 
 // scanTurn streams the transcript once for every transcript-based Stop rule.
@@ -404,10 +585,10 @@ type turnScan struct {
 // the prompt matching promptID, and then reads the rest of that turn, which is
 // the tail of the file since Stop belongs to the latest turn. A prompt id can
 // start several turns: every real prompt carrying it must be automated, and
-// rule 3 only counts what follows the last one. Before the match only lines
-// holding the prompt id are decoded; after it, only lines holding a
-// queued_command, a start_session call, the result of a pending one, or the
-// prompt id outside a tool_result.
+// rules 3 and 4 only count that last one and what follows it. Before the match
+// only lines holding the prompt id are decoded; after it, only lines holding a
+// queued_command, a start_session or wrap_up call, the result of a pending
+// start_session call, or the prompt id outside a tool_result.
 func scanTurn(path, promptID string) turnScan {
 	f, err := os.Open(path)
 	if err != nil {
@@ -434,9 +615,9 @@ func scanTurn(path, promptID string) turnScan {
 			// Claude Desktop can reuse a prompt id for later turns (a prompt
 			// sent without going through its queue keeps the previous id), and
 			// the Stop belongs to the last of them. A later prompt with this id
-			// must come from a known automated origin too, and only what
-			// follows it counts for rule 3. tool_result lines carry the id as
-			// well but are never prompts, so they skip the decode.
+			// must come from a known automated origin too, and only it and what
+			// follows it count for rules 3 and 4. tool_result lines carry the id
+			// as well but are never prompts, so they skip the decode.
 			if bytes.Contains(line, promptMarker) && bytes.Contains(line, userTypeMarker) &&
 				!bytes.Contains(line, toolUseIDMarker) {
 				var e transcriptEntry
@@ -449,8 +630,13 @@ func scanTurn(path, promptID string) turnScan {
 					}
 					pending = nil
 					s.startedWakingSession = false
+					s.wrappedUp = false
+					s.reported = reportedSessions(line, &e)
 					break
 				}
+			}
+			if bytes.Contains(line, wrapUpMarker) && callsWrapUp(line) {
+				s.wrappedUp = true
 			}
 			if s.startedWakingSession {
 				break // only a user message mid-turn can still change the answer
@@ -481,6 +667,7 @@ func scanTurn(path, promptID string) turnScan {
 						return turnScan{}
 					}
 					matched = true
+					s.reported = reportedSessions(line, &e)
 				}
 			}
 		}

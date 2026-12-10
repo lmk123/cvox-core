@@ -55,8 +55,9 @@ Other environment variables read:
 
 | Variable | Use |
 | --- | --- |
-| `CLAUDE_PLUGIN_DATA` | Cache and log directory. Optional. |
+| `CLAUDE_PLUGIN_DATA` | Cache, log and session-marker directory. Optional. |
 | `CLAUDE_PROJECT_DIR` | Project root, searched for `.cvox.yml` first. Optional. |
+| `CLAUDE_CODE_HOST_SESSION_ID` | The session id (`local_…`) Claude Desktop sets for each local session it runs; not set by the plugin. Optional. |
 
 ### `{project}`
 
@@ -110,9 +111,9 @@ not writable). Nothing is ever written into the project directory.
 ```
 
 Events silenced by a built-in mute rule end with `muted=<reason>`: `tool`,
-`background_tasks`, `child_session` or `session_pending`. Errors that were
-swallowed (panics included) are logged as `error="…"`. The log rotates to
-`debug.log.1` past 1 MiB.
+`background_tasks`, `child_session`, `session_pending` or `child_pending`.
+Errors that were swallowed (panics included) are logged as `error="…"`. The
+log rotates to `debug.log.1` past 1 MiB.
 
 ### Built-in mute rules
 
@@ -125,11 +126,17 @@ These are not configurable.
   payload can't tell that case apart.
 - **Stop** only alerts when the session is really waiting for the user. It
   stays silent when a background subagent is still running, when a Claude
-  Desktop child session finishes a turn it didn't get from the user, and when
-  an automated turn just started a local session that asked to wake this one
-  when it's done. Every rule fails open: anything unexpected means "alert". The
-  transcript is read (in one streaming pass) only when the Stop alert or
-  debug is on.
+  Desktop child session finishes a turn it didn't get from the user, when an
+  automated turn just started a local session that asked to wake this one
+  when it's done, and when an automated turn was woken by reports from
+  sessions it started that will all run again on their own (for example,
+  each stopped only to wait for a background command). For that last
+  rule, every Stop in a Claude Desktop session records whether the session
+  will run again on its own as an empty marker file in
+  `$CLAUDE_PLUGIN_DATA/pending-sessions/`, named after
+  `CLAUDE_CODE_HOST_SESSION_ID`. Every rule fails open: anything unexpected
+  means "alert". The transcript is read (in one streaming pass) and the marker
+  written only when the Stop alert or debug is on.
 
 ### Releases
 

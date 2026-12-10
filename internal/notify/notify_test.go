@@ -161,6 +161,123 @@ func TestRunMuteRules(t *testing.T) {
 	h.wantSpoken("perm", "stop")
 }
 
+func TestRunChildPending(t *testing.T) {
+	// A child session stops to wait for a background shell, and the app wakes
+	// its parent with the report. Both run cvox-core with the same plugin data
+	// directory, each with its own Desktop session id.
+	h := newHarness(t)
+	h.setOption("STOP_MESSAGE", "stop")
+	h.setOption("DEBUG", "true")
+	data := t.TempDir()
+	h.env["CLAUDE_PLUGIN_DATA"] = data
+	marker := filepath.Join(data, pendingDirName, childID)
+
+	// Each Stop belongs to the transcript's last turn, so the transcripts grow
+	// turn by turn.
+	childTurn1 := append(append([]string{userPrompt("host_synthetic", "c1", childBrief)},
+		backgroundBash("c1")...),
+		assistantEntry("Waiting for the background lint."))
+	childTurn2 := []string{
+		userPrompt("task_notification", "c2", "<task-notification/>"),
+		wrapUpUse("assistant"),
+		assistantEntry("PR #9 opened."),
+	}
+	parentTurns := []string{
+		userPrompt("human", "p1", "fix issue 9 in a new session"),
+		startSessionUse("toolu_p1", true),
+		toolResultFor("p1", "toolu_p1", startedText, false),
+		reportPrompt("p2", reportNote(childID, finishedBranch)),
+		assistantEntry("It's still running the lint; waiting for it."),
+	}
+	child := writeTranscript(t, childTurn1...)
+	parent := writeTranscript(t, parentTurns...)
+	grow := func(path string, lines ...string) {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := func(session, transcript, promptID string, bg json.RawMessage) {
+		h.env[envHostSessionID] = session
+		fields := map[string]any{"transcript_path": transcript, "prompt_id": promptID}
+		if bg != nil {
+			fields["background_tasks"] = bg
+		}
+		h.run(event("Stop", fields))
+	}
+
+	// The child's brief turn stops with the lint running: muted as a child
+	// session, and its marker is written.
+	stop(childID, child, "c1", runningShell)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("child marker not written: %v", err)
+	}
+	// The parent's turn woken by that report: muted.
+	stop("local_parent", parent, "p2", nil)
+	h.wantSpoken()
+
+	// The lint ends, the child finishes and wraps up: its marker is removed,
+	// and the parent's turn woken by that report alerts.
+	grow(child, childTurn2...)
+	stop(childID, child, "c2", nil)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("child marker not removed: %v", err)
+	}
+	grow(parent, reportPrompt("p3", reportNote(childID, finishedBranch)), assistantEntry("PR #9 is open."))
+	stop("local_parent", parent, "p3", nil)
+	h.wantSpoken("stop")
+
+	log, err := os.ReadFile(filepath.Join(data, DebugLogFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), "muted=child_pending"); n != 1 {
+		t.Errorf("debug log has %d muted=child_pending lines, want 1:\n%s", n, log)
+	}
+}
+
+func TestRunPendingMarkerErrorIsLogged(t *testing.T) {
+	// A data directory that can't hold the marker leaves the mute decision
+	// unchanged (muted here, by the running subagent) and logs the error.
+	h := newHarness(t)
+	h.setOption("STOP_MESSAGE", "stop")
+	h.setOption("DEBUG", "true")
+	data := t.TempDir()
+	h.env["CLAUDE_PLUGIN_DATA"] = data
+	h.env[envHostSessionID] = childID
+	mustWrite(t, filepath.Join(data, pendingDirName), "not a directory")
+	h.run(event("Stop", map[string]any{"background_tasks": []any{
+		map[string]any{"type": "subagent", "status": "running"},
+	}}))
+	h.wantSpoken()
+	log, err := os.ReadFile(filepath.Join(data, DebugLogFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), `error="pending marker: `) {
+		t.Errorf("marker error not logged:\n%s", log)
+	}
+}
+
+func TestRunStopOffWritesNoMarker(t *testing.T) {
+	// With the Stop alert and debug off, the rules aren't evaluated at all.
+	h := newHarness(t)
+	h.setOption("STOP_ENABLED", "false")
+	data := t.TempDir()
+	h.env["CLAUDE_PLUGIN_DATA"] = data
+	h.env[envHostSessionID] = childID
+	h.run(event("Stop", map[string]any{"background_tasks": []any{
+		map[string]any{"type": "subagent", "status": "running"},
+	}}))
+	if _, err := os.Stat(filepath.Join(data, pendingDirName)); !os.IsNotExist(err) {
+		t.Errorf("marker directory written with the Stop alert off: %v", err)
+	}
+}
+
 func TestRunBuiltinMessagesByLanguage(t *testing.T) {
 	h := newHarness(t)
 	cases := []struct{ lang, perm, stop string }{

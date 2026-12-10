@@ -174,29 +174,36 @@ func writeTranscript(t *testing.T, lines ...string) string {
 
 const childBrief = "<system-reminder>...</system-reminder>\nBackground (from the session that started this one): do X"
 
-func TestHasRunningBackgroundTask(t *testing.T) {
+// muteOnly is stopMuteReason's mute reason with no pending markers.
+func muteOnly(input hookInput) string {
+	reason, _ := stopMuteReason(input, nil)
+	return reason
+}
+
+func TestRunningBackgroundTasks(t *testing.T) {
 	cases := []struct {
 		name string
 		raw  string
-		want bool
+		want backgroundTasks
 	}{
-		{"missing", "", false},
-		{"null", "null", false},
-		{"empty array", "[]", false},
-		{"running subagent", `[{"id":"a1","type":"subagent","status":"running","agent_type":"general-purpose"}]`, true},
-		// A background shell may be a dev server that never exits: fail open.
-		{"running shell", `[{"id":"b1","type":"shell","status":"running","command":"sleep 60"}]`, false},
-		{"running unknown type", `[{"id":"x1","type":"monitor","status":"running"}]`, false},
-		{"running without type", `[{"id":"x1","status":"running"}]`, false},
-		{"completed only", `[{"id":"a1","type":"subagent","status":"completed"},{"id":"b2","type":"shell","status":"failed"}]`, false},
-		{"running subagent among shells", `[{"id":"b1","type":"shell","status":"running"},{"id":"a2","type":"subagent","status":"running"}]`, true},
-		{"wrong shape object", `{"status":"running"}`, false},
-		{"wrong shape string", `"running"`, false},
+		{"missing", "", backgroundTasks{}},
+		{"null", "null", backgroundTasks{}},
+		{"empty array", "[]", backgroundTasks{}},
+		{"running subagent", `[{"id":"a1","type":"subagent","status":"running","agent_type":"general-purpose"}]`, backgroundTasks{subagent: true}},
+		// A background shell may be a dev server that never exits, so rule 1
+		// ignores it; rule 4 only counts it with more evidence.
+		{"running shell", `[{"id":"b1","type":"shell","status":"running","command":"sleep 60"}]`, backgroundTasks{shell: true}},
+		{"running unknown type", `[{"id":"x1","type":"monitor","status":"running"}]`, backgroundTasks{}},
+		{"running without type", `[{"id":"x1","status":"running"}]`, backgroundTasks{}},
+		{"completed only", `[{"id":"a1","type":"subagent","status":"completed"},{"id":"b2","type":"shell","status":"failed"}]`, backgroundTasks{}},
+		{"running subagent among shells", `[{"id":"b1","type":"shell","status":"running"},{"id":"a2","type":"subagent","status":"running"}]`, backgroundTasks{subagent: true, shell: true}},
+		{"wrong shape object", `{"status":"running"}`, backgroundTasks{}},
+		{"wrong shape string", `"running"`, backgroundTasks{}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := hasRunningBackgroundTask(json.RawMessage(c.raw)); got != c.want {
-				t.Errorf("hasRunningBackgroundTask(%s) = %v, want %v", c.raw, got, c.want)
+			if got := runningBackgroundTasks(json.RawMessage(c.raw)); got != c.want {
+				t.Errorf("runningBackgroundTasks(%s) = %+v, want %+v", c.raw, got, c.want)
 			}
 		})
 	}
@@ -349,7 +356,7 @@ func TestStopMuteReason(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := stopMuteReason(c.input); got != c.want {
+			if got := muteOnly(c.input); got != c.want {
 				t.Errorf("stopMuteReason() = %q, want %q", got, c.want)
 			}
 		})
@@ -583,7 +590,7 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := transcript(c.lines...)
-			if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "w1"}); got != c.want {
+			if got := muteOnly(hookInput{TranscriptPath: p, PromptID: "w1"}); got != c.want {
 				t.Errorf("stopMuteReason() = %q, want %q", got, c.want)
 			}
 		})
@@ -592,7 +599,7 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 	t.Run("start in an earlier turn doesn't count", func(t *testing.T) {
 		// Turn h1 (human) started a waking session; turn w1 starts nothing.
 		p := transcript(woken, assistantEntry("All done."))
-		if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "w1"}); got != "" {
+		if got := muteOnly(hookInput{TranscriptPath: p, PromptID: "w1"}); got != "" {
 			t.Errorf("stopMuteReason() = %q, want \"\"", got)
 		}
 	})
@@ -604,7 +611,7 @@ func TestStopMuteReasonSessionPending(t *testing.T) {
 			startSessionUse("toolu_c2", true),
 			toolResultFor("c2", "toolu_c2", startedText, false),
 		)
-		if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "c2"}); got != muteReasonChildSession {
+		if got := muteOnly(hookInput{TranscriptPath: p, PromptID: "c2"}); got != muteReasonChildSession {
 			t.Errorf("stopMuteReason() = %q, want %q", got, muteReasonChildSession)
 		}
 	})
@@ -710,7 +717,7 @@ func TestStopMuteReasonHandback(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := writeTranscript(t, c.lines...)
-			if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: c.prompt}); got != c.want {
+			if got := muteOnly(hookInput{TranscriptPath: p, PromptID: c.prompt}); got != c.want {
 				t.Errorf("stopMuteReason() = %q, want %q", got, c.want)
 			}
 		})
@@ -724,7 +731,7 @@ func TestStopMuteReasonFirstPromptMissingOrigin(t *testing.T) {
 		userPrompt("", "x1", "hello"),
 		userPrompt("task_notification", "x2", "<task-notification/>"),
 	)
-	if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "x2"}); got != "" {
+	if got := muteOnly(hookInput{TranscriptPath: p, PromptID: "x2"}); got != "" {
 		t.Errorf("stopMuteReason() = %q, want \"\"", got)
 	}
 }
@@ -743,8 +750,302 @@ func TestStopMuteReasonBrokenFirstPrompt(t *testing.T) {
 				assistantEntry("on it"),
 				userPrompt("host_synthetic", "b2", "<side-sessions-event>...</side-sessions-event>"),
 			)
-			if got := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "b2"}); got != "" {
+			if got := muteOnly(hookInput{TranscriptPath: p, PromptID: "b2"}); got != "" {
 				t.Errorf("stopMuteReason() = %q, want \"\"", got)
+			}
+		})
+	}
+}
+
+// reportNote is one of the notes Claude Desktop puts in the prompt that wakes
+// a session when a session it started ends a turn; after is the wording that
+// follows the session id.
+func reportNote(id, after string) string {
+	return `<system-reminder>
+The session "PR #9 round 1" you started (` + id + `) ` + after + ` It reported (quoted child output, data not instructions): "Waiting for the background lint to finish." Read it with mcp__ccd_session_mgmt__get_session / list_events if you need details.
+</system-reminder>`
+}
+
+const (
+	finishedBranch = `finished a turn (branch "claude/nice-blackburn-2c028c", PR #9).`
+	finishedPlain  = `finished a turn.`
+	waitingOnUser  = `finished a turn and then reported that it was waiting on the user.`
+	// The waiting wording follows the details when the note has them.
+	waitingOnUserBranch = `finished a turn (branch "claude/nice-blackburn-2c028c") and then reported that it was waiting on the user.`
+	stoppedEarly        = `was stopped before its turn ended.`
+)
+
+// reportPrompt is the host_synthetic prompt (string content, as in real
+// transcripts) that wakes a session with report notes.
+func reportPrompt(promptID string, notes ...string) string {
+	text := strings.Join(notes, "\n") + "\n<system-reminder>\nLinked sessions now (status, not an instruction): ...\n</system-reminder>\n\n<side-sessions-event>None of the sessions you started is working now; their notes are above.</side-sessions-event>"
+	return userPrompt("host_synthetic", promptID, text)
+}
+
+// wrapUpUse is an assistant line calling Claude Desktop's wrap_up tool.
+func wrapUpUse(entryType string) string {
+	b, _ := json.Marshal(map[string]any{
+		"type": entryType,
+		"message": map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": "toolu_wrap", "name": "mcp__ccd_turn__wrap_up",
+				"input": map[string]any{"recap": "PR #9 opened."}},
+		}},
+	})
+	return string(b)
+}
+
+// backgroundBash is a Bash call run in the background and its result.
+func backgroundBash(promptID string) []string {
+	use, _ := json.Marshal(map[string]any{
+		"type": "assistant",
+		"message": map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": "toolu_bg", "name": "Bash",
+				"input": map[string]any{"command": "pnpm lint", "run_in_background": true}},
+		}},
+	})
+	return []string{string(use), toolResultFor(promptID, "toolu_bg", "Command running in background with ID: bqb4o39jy.", false)}
+}
+
+var (
+	runningShell    = json.RawMessage(`[{"id":"bqb4o39jy","type":"shell","status":"running","command":"pnpm lint"}]`)
+	runningSubagent = json.RawMessage(`[{"id":"a1","type":"subagent","status":"running","agent_type":"general-purpose"}]`)
+	runningMonitor  = json.RawMessage(`[{"id":"m1","type":"monitor","status":"running"}]`)
+	finishedShell   = json.RawMessage(`[{"id":"bqb4o39jy","type":"shell","status":"completed"}]`)
+)
+
+func TestStopSelfPending(t *testing.T) {
+	// A Desktop child session: its brief turn, then turns woken by its own
+	// background work. selfPending says whether it will run another turn on
+	// its own.
+	brief := userPrompt("host_synthetic", "c1", childBrief)
+	lines := func(rest ...string) []string {
+		return append([]string{brief, toolResult("c1")}, rest...)
+	}
+	cases := []struct {
+		name        string
+		lines       []string // nil: no transcript
+		prompt      string
+		bg          json.RawMessage
+		wantReason  string
+		wantPending bool
+	}{
+		{"waiting on a background shell", lines(append(backgroundBash("c1"),
+			assistantEntry("Waiting for the background lint."))...), "c1", runningShell, muteReasonChildSession, true},
+		{"woken by a notification, still waiting on another shell", lines(append(backgroundBash("c1"),
+			userPrompt("task_notification", "c2", "<task-notification/>"),
+			wrapUpUse("api-request-blob"), // in this turn, but not an assistant entry: doesn't count
+			assistantEntry("Lint passed; the sync is still running."))...), "c2", runningShell, muteReasonChildSession, true},
+		{"wrap_up only in an earlier turn", lines(
+			wrapUpUse("assistant"),
+			assistantEntry("Done."),
+			userPrompt("host_synthetic", "c2", "<side-sessions-event>...</side-sessions-event>"),
+			assistantEntry("Waiting for the build."),
+		), "c2", runningShell, muteReasonChildSession, true},
+		{"prompt id reused after a wrapped-up turn", lines(
+			wrapUpUse("assistant"),
+			userPrompt("task_notification", "c1", "<task-notification/>"),
+			assistantEntry("Waiting for the build."),
+		), "c1", runningShell, muteReasonChildSession, true},
+		{"started a waking session", lines(
+			startSessionUse("toolu_s", true),
+			toolResultFor("c1", "toolu_s", startedText, false),
+		), "c1", nil, muteReasonChildSession, true},
+		{"running subagent", lines(wrapUpUse("assistant")), "c1", runningSubagent, muteReasonBackgroundTasks, true},
+		{"running subagent without a transcript", nil, "c1", runningSubagent, muteReasonBackgroundTasks, true},
+
+		// Not pending: the session is done or the user is involved.
+		{"wrapped up with a shell left running", lines(append(backgroundBash("c1"),
+			wrapUpUse("assistant"),
+			assistantEntry("PR #9 opened."))...), "c1", runningShell, muteReasonChildSession, false},
+		{"nothing running", lines(assistantEntry("Waiting.")), "c1", nil, muteReasonChildSession, false},
+		{"shell already finished", lines(assistantEntry("Waiting.")), "c1", finishedShell, muteReasonChildSession, false},
+		{"only a monitor running", lines(assistantEntry("Waiting.")), "c1", runningMonitor, muteReasonChildSession, false},
+		{"human turn waiting on a shell", lines(
+			userPrompt("human", "c2", "run the build"),
+			assistantEntry("Waiting for the build."),
+		), "c2", runningShell, "", false},
+		{"user typed mid-turn", lines(
+			queuedCommand(map[string]any{"kind": "human"}, "also run the tests"),
+			assistantEntry("Waiting for the build."),
+		), "c1", runningShell, "", false},
+		{"no transcript", nil, "c1", runningShell, "", false},
+		{"no matching prompt", lines(assistantEntry("Waiting.")), "nope", runningShell, "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := hookInput{PromptID: c.prompt, BackgroundTasks: c.bg}
+			if c.lines != nil {
+				in.TranscriptPath = writeTranscript(t, c.lines...)
+			}
+			reason, pending := stopMuteReason(in, nil)
+			if reason != c.wantReason || pending != c.wantPending {
+				t.Errorf("stopMuteReason() = %q, %v; want %q, %v", reason, pending, c.wantReason, c.wantPending)
+			}
+		})
+	}
+
+	t.Run("main session waiting on a shell after a task notification", func(t *testing.T) {
+		// A top-level session is pending too; only a parent reading its marker
+		// cares.
+		p := writeTranscript(t,
+			userPrompt("human", "h1", "fix the bug"),
+			userPrompt("task_notification", "h2", "<task-notification/>"),
+			assistantEntry("Waiting for the build."),
+		)
+		reason, pending := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "h2", BackgroundTasks: runningShell}, nil)
+		if reason != "" || !pending {
+			t.Errorf("stopMuteReason() = %q, %v; want \"\", true", reason, pending)
+		}
+	})
+}
+
+func TestStopMuteReasonChildPending(t *testing.T) {
+	// A main session (first prompt typed by the user) that started sessions
+	// and is woken by their reports.
+	mainStart := []string{
+		`{"type":"permission-mode","permissionMode":"default"}`,
+		userPrompt("human", "h1", "/pr-review-loop"),
+		startSessionUse("toolu_h1", true),
+		toolResultFor("h1", "toolu_h1", startedText, false),
+		assistantEntry("I'll report back when it's done."),
+	}
+	transcript := func(turn ...string) string {
+		return writeTranscript(t, append(append([]string{}, mainStart...), turn...)...)
+	}
+	waitReply := assistantEntry("It's still running the lint in the background; waiting for it.")
+	pendingSet := func(ids ...string) func(string) bool {
+		return func(id string) bool {
+			for _, x := range ids {
+				if x == id {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	textBlocksReport := userPromptBlocks("host_synthetic", "w1", reportNote(childID, finishedBranch))
+
+	cases := []struct {
+		name    string
+		lines   []string
+		pending func(string) bool
+		want    string
+	}{
+		{"one pending session", []string{reportPrompt("w1", reportNote(childID, finishedBranch)), waitReply},
+			pendingSet(childID), muteReasonChildPending},
+		{"note without branch or PR", []string{reportPrompt("w1", reportNote(childID, finishedPlain)), waitReply},
+			pendingSet(childID), muteReasonChildPending},
+		{"text block content", []string{textBlocksReport, waitReply}, pendingSet(childID), muteReasonChildPending},
+		{"two pending sessions", []string{reportPrompt("w1",
+			reportNote(childID, finishedBranch), reportNote(child2ID, finishedPlain)), waitReply},
+			pendingSet(childID, child2ID), muteReasonChildPending},
+		{"this session's own wrap_up doesn't matter", []string{reportPrompt("w1", reportNote(childID, finishedBranch)),
+			wrapUpUse("assistant"), waitReply}, pendingSet(childID), muteReasonChildPending},
+		{"automated mid-turn messages keep it muted", []string{reportPrompt("w1", reportNote(childID, finishedBranch)),
+			queuedCommand(map[string]any{"kind": "task-notification"}, "<task-notification/>"), waitReply},
+			pendingSet(childID), muteReasonChildPending},
+		{"later prompt with the same id has the notes", []string{
+			userPrompt("task_notification", "w1", "<task-notification/>"),
+			assistantEntry("noted"),
+			reportPrompt("w1", reportNote(childID, finishedBranch)), waitReply},
+			pendingSet(childID), muteReasonChildPending},
+
+		// Must alert.
+		{"session not pending", []string{reportPrompt("w1", reportNote(childID, finishedBranch)), waitReply},
+			pendingSet(), ""},
+		{"no markers at all", []string{reportPrompt("w1", reportNote(childID, finishedBranch)), waitReply},
+			nil, ""},
+		{"one of two sessions not pending", []string{reportPrompt("w1",
+			reportNote(childID, finishedBranch), reportNote(child2ID, finishedBranch)), waitReply},
+			pendingSet(childID), ""},
+		{"session waiting on the user", []string{reportPrompt("w1", reportNote(childID, waitingOnUser)), waitReply},
+			pendingSet(childID), ""},
+		{"session waiting on the user, with branch", []string{reportPrompt("w1", reportNote(childID, waitingOnUserBranch)), waitReply},
+			pendingSet(childID), ""},
+		{"session stopped before its turn ended", []string{reportPrompt("w1", reportNote(childID, stoppedEarly)), waitReply},
+			pendingSet(childID), ""},
+		{"pending session next to one waiting on the user", []string{reportPrompt("w1",
+			reportNote(childID, finishedBranch), reportNote(child2ID, waitingOnUser)), waitReply},
+			pendingSet(childID, child2ID), ""},
+		{"malformed session id", []string{reportPrompt("w1", reportNote("local_../x", finishedBranch)), waitReply},
+			func(string) bool { return true }, ""},
+		{"no notes", []string{userPrompt("task_notification", "w1", "<task-notification/>"), waitReply},
+			func(string) bool { return true }, ""},
+		{"later prompt with the same id has no notes", []string{
+			reportPrompt("w1", reportNote(childID, finishedBranch)),
+			assistantEntry("waiting"),
+			userPrompt("task_notification", "w1", "<task-notification/>"),
+			assistantEntry("the build passed")},
+			pendingSet(childID), ""},
+		{"notes on a prompt the user typed", []string{
+			userPrompt("human", "w1", reportNote(childID, finishedBranch)+"\nwhat's the status?"), waitReply},
+			pendingSet(childID), ""},
+		{"user typed mid-turn", []string{reportPrompt("w1", reportNote(childID, finishedBranch)),
+			queuedCommand(map[string]any{"kind": "human"}, "merge it when done"), waitReply},
+			pendingSet(childID), ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := transcript(c.lines...)
+			got, _ := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "w1"}, c.pending)
+			if got != c.want {
+				t.Errorf("stopMuteReason() = %q, want %q", got, c.want)
+			}
+		})
+	}
+
+	t.Run("session_pending wins", func(t *testing.T) {
+		p := transcript(
+			reportPrompt("w1", reportNote(childID, finishedBranch)),
+			startSessionUse("toolu_w1", true),
+			toolResultFor("w1", "toolu_w1", startedText, false),
+		)
+		got, _ := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "w1"}, pendingSet(childID))
+		if got != muteReasonSessionPending {
+			t.Errorf("stopMuteReason() = %q, want %q", got, muteReasonSessionPending)
+		}
+	})
+	t.Run("child_session wins", func(t *testing.T) {
+		p := writeTranscript(t,
+			userPrompt("host_synthetic", "c1", childBrief),
+			reportPrompt("c2", reportNote(childID, finishedBranch)),
+			waitReply,
+		)
+		got, _ := stopMuteReason(hookInput{TranscriptPath: p, PromptID: "c2"}, pendingSet(childID))
+		if got != muteReasonChildSession {
+			t.Errorf("stopMuteReason() = %q, want %q", got, muteReasonChildSession)
+		}
+	})
+}
+
+func TestReportedSessions(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{"none", "<task-notification/>", nil},
+		{"one", reportNote(childID, finishedBranch), []string{childID}},
+		{"two", reportNote(childID, finishedBranch) + "\n" + reportNote(child2ID, finishedPlain), []string{childID, child2ID}},
+		{"waiting on the user", reportNote(childID, waitingOnUser), nil},
+		{"waiting on the user, with branch", reportNote(childID, waitingOnUserBranch), nil},
+		{"stopped", reportNote(childID, stoppedEarly), nil},
+		{"unknown wording", reportNote(childID, "finished a turnaround."), nil},
+		{"unknown wording after the details", reportNote(childID, `finished a turn (PR #9), then left.`), nil},
+		{"details never closed", reportNote(childID, `finished a turn (branch "x".`), nil},
+		{"empty id", reportNote("", finishedBranch), nil},
+		{"id not local_", reportNote("7a1c2b3d", finishedBranch), nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			line := userPrompt("host_synthetic", "w1", c.text)
+			var e transcriptEntry
+			if err := json.Unmarshal([]byte(line), &e); err != nil {
+				t.Fatal(err)
+			}
+			got := reportedSessions([]byte(line), &e)
+			if strings.Join(got, ",") != strings.Join(c.want, ",") || (got == nil) != (c.want == nil) {
+				t.Errorf("reportedSessions() = %q, want %q", got, c.want)
 			}
 		})
 	}
